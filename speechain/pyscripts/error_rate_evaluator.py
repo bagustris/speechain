@@ -109,11 +109,20 @@ def transcribe(
                     resamplers, sample_rate, WHISPER_SAMPLE_RATE
                 )(wav)
             wavs.append(wav.numpy())
-        feat = processor(
-            wavs, sampling_rate=WHISPER_SAMPLE_RATE, return_tensors="pt"
-        ).input_features
+        # Whisper receives 30 seconds at a time. The waveforms behind it are cut off by default, so the longer ones must
+        # be given in full with an attention mask, and then they are transcribed segment by segment.
+        long_conf = dict()
+        if max(map(len, wavs)) > processor.feature_extractor.n_samples:
+            long_conf = dict(
+                truncation=False, padding="longest", return_attention_mask=True
+            )
+        inputs = processor(
+            wavs, sampling_rate=WHISPER_SAMPLE_RATE, return_tensors="pt", **long_conf
+        )
+        mask = inputs.attention_mask.to(device) if len(long_conf) > 0 else None
         tokens = model.generate(
-            feat.to(device=device, dtype=dtype),
+            inputs.input_features.to(device=device, dtype=dtype),
+            attention_mask=mask,
             language=language,
             task="transcribe",
             return_timestamps=True,

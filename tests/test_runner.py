@@ -212,13 +212,54 @@ def test_configuration_cannot_enable_the_unsafe_mode(
     assert given[0].trust_checkpoint is trusted and given[0].seed == 7
 
 
+@pytest.mark.parametrize(
+    "test, resume, has_checkpoint, is_initialized",
+    [
+        (False, False, True, True),
+        # the training starts from scratch if there is no checkpoint
+        (False, True, False, True),
+        (False, True, True, False),
+        (True, False, False, False),
+    ],
+)
+def test_initialization_is_skipped_if_the_model_is_restored(
+    tmp_path, monkeypatch, test, resume, has_checkpoint, is_initialized
+):
+    from argparse import Namespace
+
+    from speechain import runner
+
+    class FakeModel:
+        def __init__(self, model_conf, **kwargs):
+            self.model_conf = model_conf
+
+        def cuda(self, device):
+            return self
+
+    monkeypatch.setattr(runner, "import_class", lambda name: FakeModel)
+    if has_checkpoint:
+        (tmp_path / "checkpoint.pth").touch()
+    args = Namespace(test=test, resume=resume, train_result_path=str(tmp_path))
+    args.trust_checkpoint = args.non_blocking = args.distributed = False
+    origin = dict(
+        pretrained_backbone="lm", pretrained_model="model.pth", init="kaiming"
+    )
+    model_cfg = dict(model_type="any", module_conf=dict(), model_conf=dict(origin))
+    model_conf = runner.Runner.build_model(model_cfg, args, None).model_conf
+    assert model_conf["init"] == "kaiming"
+    assert ("pretrained_backbone" in model_conf) == is_initialized
+    assert ("pretrained_model" in model_conf) == is_initialized
+    # the configuration saved to the experiment folder is not changed
+    assert model_cfg["model_conf"] == origin
+
+
 needs_gpu = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="Runner needs a GPU"
 )
 
 
 @needs_gpu
-def test_training_resuming_and_testing(config):
+def test_training_resuming_and_testing(config, tiny_lm, request):
     exp_path = config.parent / "exp" / "tiny"
 
     # --- 1. Training --- #
@@ -227,6 +268,10 @@ def test_training_resuming_and_testing(config):
     assert {"latest.pth", "epoch_2.pth", "2_last_average.pth"} <= models
     checkpoint = torch.load(exp_path / "checkpoint.pth", weights_only=True)
     assert checkpoint["start_epoch"] == 3
+
+    # the original backbone is no longer needed by the trained model
+    os.rename(tiny_lm, f"{tiny_lm}_moved")
+    request.addfinalizer(lambda: os.rename(f"{tiny_lm}_moved", tiny_lm))
 
     # --- 2. Resuming --- #
     args = ["--train", "True", "--test", "False", "--resume", "True"]

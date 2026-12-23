@@ -1,7 +1,13 @@
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
-pytest.importorskip("transformers")
+torch = pytest.importorskip("torch")
+transformers = pytest.importorskip("transformers")
+sf = pytest.importorskip("soundfile")
 
+from speechain.pyscripts import error_rate_evaluator
 from speechain.pyscripts.error_rate_evaluator import get_error_rate
 
 
@@ -25,3 +31,39 @@ class TestGetErrorRate:
         assert rate == get_error_rate(refs, hypos)
         assert rate["value"] == pytest.approx(0.1)
         assert rate["low"] < rate["value"] < rate["high"]
+
+
+@pytest.mark.parametrize("seconds, covered", [([1, 2], [30, 30]), ([1, 40], [1, 40])])
+def test_long_waveforms_are_not_truncated(tmp_path, monkeypatch, seconds, covered):
+    """Whisper is replaced by a model that outputs how many seconds it receives."""
+
+    class FakeProcessor:
+        feature_extractor = transformers.WhisperFeatureExtractor()
+
+        def __call__(self, wavs, **kwargs):
+            return self.feature_extractor(wavs, **kwargs)
+
+        @staticmethod
+        def batch_decode(tokens, **kwargs):
+            return [str(round(t.item() / 100)) for t in tokens]
+
+    def generate(feat, attention_mask, **kwargs):
+        if attention_mask is None:
+            return torch.full((feat.size(0),), feat.size(-1))
+        return attention_mask.sum(dim=-1)
+
+    model = SimpleNamespace(generate=generate, to=lambda device: None)
+    model.eval = lambda: model
+    monkeypatch.setattr(
+        error_rate_evaluator,
+        "WhisperForConditionalGeneration",
+        SimpleNamespace(from_pretrained=lambda *args, **kwargs: model),
+    )
+    idx2wav = dict()
+    for i, second in enumerate(seconds):
+        idx2wav[f"utt{i}"] = str(tmp_path / f"utt{i}.wav")
+        sf.write(idx2wav[f"utt{i}"], np.zeros(second * 16000), 16000)
+    hypos = error_rate_evaluator.transcribe(
+        idx2wav, FakeProcessor(), "openai/whisper", "en", batch_size=2
+    )
+    assert hypos == {f"utt{i}": str(second) for i, second in enumerate(covered)}
