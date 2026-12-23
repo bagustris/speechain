@@ -109,27 +109,34 @@ def transcribe(
                     resamplers, sample_rate, WHISPER_SAMPLE_RATE
                 )(wav)
             wavs.append(wav.numpy())
-        # Whisper receives 30 seconds at a time. The waveforms behind it are cut off by default, so the longer ones must
-        # be given in full with an attention mask, and then they are transcribed segment by segment.
-        long_conf = dict()
-        if max(map(len, wavs)) > processor.feature_extractor.n_samples:
-            long_conf = dict(
-                truncation=False, padding="longest", return_attention_mask=True
+        # Whisper receives 30 seconds at a time, and the rest of a waveform is cut off by default. The longer ones must be
+        # given in full with an attention mask so that they are transcribed segment by segment. If there is any, the
+        # batch is processed one by one because padding all of it to the longest one may exhaust the GPU memory.
+        max_len, hypos = processor.feature_extractor.n_samples, []
+        has_long_wav = max(map(len, wavs)) > max_len
+        for group in [[wav] for wav in wavs] if has_long_wav else [wavs]:
+            long_conf = dict()
+            if len(group[0]) > max_len:
+                long_conf = dict(
+                    truncation=False, padding="longest", return_attention_mask=True
+                )
+            inputs = processor(
+                group,
+                sampling_rate=WHISPER_SAMPLE_RATE,
+                return_tensors="pt",
+                **long_conf,
             )
-        inputs = processor(
-            wavs, sampling_rate=WHISPER_SAMPLE_RATE, return_tensors="pt", **long_conf
-        )
-        mask = inputs.attention_mask.to(device) if len(long_conf) > 0 else None
-        tokens = model.generate(
-            inputs.input_features.to(device=device, dtype=dtype),
-            attention_mask=mask,
-            language=language,
-            task="transcribe",
-            return_timestamps=True,
-            do_sample=False,
-            num_beams=1,
-        )
-        hypos = processor.batch_decode(tokens, skip_special_tokens=True)
+            mask = inputs.attention_mask.to(device) if len(long_conf) > 0 else None
+            tokens = model.generate(
+                inputs.input_features.to(device=device, dtype=dtype),
+                attention_mask=mask,
+                language=language,
+                task="transcribe",
+                return_timestamps=True,
+                do_sample=False,
+                num_beams=1,
+            )
+            hypos += processor.batch_decode(tokens, skip_special_tokens=True)
         idx2hypo.update(zip(batch, [hypo.strip() for hypo in hypos]))
     return idx2hypo
 

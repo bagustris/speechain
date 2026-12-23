@@ -33,8 +33,13 @@ class TestGetErrorRate:
         assert rate["low"] < rate["value"] < rate["high"]
 
 
-@pytest.mark.parametrize("seconds, covered", [([1, 2], [30, 30]), ([1, 40], [1, 40])])
-def test_long_waveforms_are_not_truncated(tmp_path, monkeypatch, seconds, covered):
+@pytest.mark.parametrize(
+    "seconds, covered, batch_sizes",
+    [([1, 2], [30, 30], [2]), ([1, 40, 2], [30, 40, 30], [1, 1, 1])],
+)
+def test_long_waveforms_are_not_truncated(
+    tmp_path, monkeypatch, seconds, covered, batch_sizes
+):
     """Whisper is replaced by a model that outputs how many seconds it receives."""
 
     class FakeProcessor:
@@ -47,7 +52,10 @@ def test_long_waveforms_are_not_truncated(tmp_path, monkeypatch, seconds, covere
         def batch_decode(tokens, **kwargs):
             return [str(round(t.item() / 100)) for t in tokens]
 
+    received = []
+
     def generate(feat, attention_mask, **kwargs):
+        received.append(feat.size(0))
         if attention_mask is None:
             return torch.full((feat.size(0),), feat.size(-1))
         return attention_mask.sum(dim=-1)
@@ -64,6 +72,8 @@ def test_long_waveforms_are_not_truncated(tmp_path, monkeypatch, seconds, covere
         idx2wav[f"utt{i}"] = str(tmp_path / f"utt{i}.wav")
         sf.write(idx2wav[f"utt{i}"], np.zeros(second * 16000), 16000)
     hypos = error_rate_evaluator.transcribe(
-        idx2wav, FakeProcessor(), "openai/whisper", "en", batch_size=2
+        idx2wav, FakeProcessor(), "openai/whisper", "en", batch_size=4
     )
     assert hypos == {f"utt{i}": str(second) for i, second in enumerate(covered)}
+    # the shorter waveforms are not padded to the longest one
+    assert received == batch_sizes

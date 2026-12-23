@@ -40,13 +40,13 @@ The repository uses **Black** for formatting and **Ruff** for import sorting. CI
 ### Testing
 Run pytest on test files:
 ```bash
-python -m pytest speechain/utilbox/test_humanfriendly.py -v
+python -m pytest tests/utilbox/test_humanfriendly.py -v
 ```
 
-Test files follow the pattern `test_*.py` in the source tree:
-- `speechain/utilbox/test_humanfriendly.py`
-- `speechain/module/encoder/test_speaker.py`
-- `speechain/module/vocoder/test_hifigan.py`
+Test files follow the pattern `test_*.py` under `tests/`, mirroring the `speechain/` package hierarchy:
+- `tests/utilbox/test_humanfriendly.py`
+- `tests/module/encoder/test_speaker.py`
+- `tests/module/vocoder/test_hifigan.py`
 
 ### Verify Package Import
 ```bash
@@ -130,7 +130,7 @@ All workflows trigger on `push` and `pull_request` events.
 ### Adding New Files
 - New modules go under the appropriate `speechain/` subdirectory
 - Follow existing patterns (e.g., `abs.py` for abstract classes)
-- Test files should be named `test_*.py` in the same directory
+- Test files should be named `test_*.py` in the corresponding directory under `tests/`
 
 ## Configuration Files
 
