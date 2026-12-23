@@ -178,7 +178,7 @@ class Runner(object):
             default=False,
             help="Whether to load the checkpoints of this experiment in the unsafe mode of torch.load() if the safe "
             "mode fails. The unsafe mode executes the pickled Python objects inside a checkpoint, so please only turn "
-            "it on for the legacy checkpoints whose source you trust. (default: False)",
+            "it on for the legacy checkpoints whose source you trust. It cannot be given by `--config`. (default: False)",
         )
         group.add_argument(
             "--use_amp",
@@ -2097,6 +2097,9 @@ class Runner(object):
         for i in sys.argv:
             if i.startswith("--"):
                 given_args.append(i.replace("-", ""))
+        # the unsafe mode of torch.load() can only be enabled in the command line because '--config' may be shared by
+        # others and 'exp_cfg.yaml' records the arguments of the previous job
+        given_args.append("trust_checkpoint")
 
         # check the train and test flags
         if "train" in given_args and "test" in given_args:

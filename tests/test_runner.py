@@ -193,6 +193,25 @@ def test_unknown_precision_in_the_configuration(tmp_path, monkeypatch):
         Runner.run()
 
 
+@pytest.mark.parametrize(
+    "flag, trusted",
+    [([], False), (["--trust_checkpoint", "True"], True)],
+)
+def test_configuration_cannot_enable_the_unsafe_mode(
+    tmp_path, monkeypatch, flag, trusted
+):
+    """Only the user can do that in the command line."""
+    from speechain.runner import Runner
+
+    (tmp_path / "cfg.yaml").write_text(f"trust_checkpoint: {not trusted}\nseed: 7")
+    argv = ["runner.py", "--config", str(tmp_path / "cfg.yaml"), "--train", "True"]
+    monkeypatch.setattr(sys, "argv", argv + flag)
+    given = []
+    monkeypatch.setattr(Runner, "main", given.append)
+    Runner.run()
+    assert given[0].trust_checkpoint is trusted and given[0].seed == 7
+
+
 needs_gpu = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="Runner needs a GPU"
 )

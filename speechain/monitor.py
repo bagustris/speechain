@@ -1433,6 +1433,7 @@ class TestMonitor(Monitor):
                 Parsed command line arguments.
         """
         self.distributed = args.distributed
+        self.trust_checkpoint = args.trust_checkpoint
         self.report_per_steps = args.report_per_steps
         self.bad_cases_selection = args.bad_cases_selection
         if self.bad_cases_selection is None:
@@ -1675,9 +1676,9 @@ class TestMonitor(Monitor):
         # --- Gather the checkpoint information of all the processes --- #
         # load the checkpoint of rank0 and delete testing time information
         self.load_state_dict(
-            torch.load(
+            load_model_state_dict(
                 os.path.join(self.result_path, "rank0_tmp", "checkpoint.pth"),
-                weights_only=True,
+                trust_checkpoint=self.trust_checkpoint,
             )["monitor"]
         )
         self.step_info.pop("group_time")
@@ -1685,9 +1686,9 @@ class TestMonitor(Monitor):
 
         if self.distributed:
             for rank in range(1, torch.distributed.get_world_size()):
-                _tmp_dict = torch.load(
+                _tmp_dict = load_model_state_dict(
                     os.path.join(self.result_path, f"rank{rank}_tmp", "checkpoint.pth"),
-                    weights_only=True,
+                    trust_checkpoint=self.trust_checkpoint,
                 )["monitor"]["step_info"]
                 for key in self.step_info.keys():
                     self.step_info[key].update(_tmp_dict[key])

@@ -1,3 +1,4 @@
+import numpy as np
 import pytest
 
 try:
@@ -81,9 +82,10 @@ class TestDataSaving:
             distributed=False, saving_proc_num=2, train_result_path=str(tmp_path)
         )
         args.bad_cases_selection, args.report_per_steps = None, 1
+        args.trust_checkpoint = False
         monitor = TestMonitor.__new__(TestMonitor)
         monitor.logger, monitor.model = logging.getLogger(), torch.nn.Identity()
-        monitor.distributed = False
+        monitor.distributed, monitor.result_path = False, str(tmp_path)
         monitor.monitor_init(args, result_path=str(tmp_path))
         yield monitor
         for proc in monitor.data_saving_procs:
@@ -135,6 +137,26 @@ class TestDataSaving:
             self.put_wavs(monitor, tmp_path / f"wav{i}", 1)
         with pytest.raises(RuntimeError, match="has been killed"):
             monitor.step(step_num=1, test_results=dict(), test_index=[])
+
+    def test_legacy_results_need_trust(self, monitor, tmp_path, monkeypatch):
+        """The checkpoints of the previous versions may contain NumPy numbers."""
+        monitor.start_epoch(total_step_num=1)
+        monitor.step_info["ctc_wer"] = dict(utt0=np.float64(0.5), utt1=np.float64(1))
+        (tmp_path / "rank0_tmp").mkdir()
+        torch.save(
+            dict(start_step=1, monitor=monitor.state_dict()),
+            tmp_path / "rank0_tmp" / "checkpoint.pth",
+        )
+        with pytest.raises(RuntimeError, match="safe mode"):
+            monitor.finish_epoch()
+        # the process that plots the figures is not started here
+        monkeypatch.setattr(monitor, "enqueue", lambda logs: None)
+        monkeypatch.setattr(monitor, "empty_queue", lambda: True)
+        monitor.trust_checkpoint = True
+        with pytest.warns(UserWarning):
+            monitor.finish_epoch()
+        lines = (tmp_path / "idx2ctc_wer").read_text().splitlines()
+        assert lines == ["utt0 0.5", "utt1 1.0"]
 
     def test_killed_processes_are_reported(self, monitor, tmp_path):
         for proc in monitor.data_saving_procs:
