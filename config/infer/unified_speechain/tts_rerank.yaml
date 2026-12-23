@@ -1,0 +1,15 @@
+##############################################################################
+# Speech chain inference configuration: TTS where the candidates are reranked by the ASR direction of the same model
+# Usage: bash recipes/run.sh --task unified_speechain --dataset ljspeech --exp_cfg {your-exp_cfg} --train false \
+#          --infer_cfg config/infer/unified_speechain/tts_rerank.yaml
+# For the details of all available arguments, please refer to inference() in speechain/model/speech_chain_lm.py and
+# generate_candidates() in speechain/infer_func/causal_lm_decoding.py
+# ############################################################################
+
+task: tts
+tts:
+  beam_size: 5
+  sample_num: 11
+  temperature: 0.8
+  top_k: 50
+  cycle_weight: 0.33

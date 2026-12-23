@@ -10,7 +10,7 @@ import os
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from contextlib import nullcontext
-from typing import Dict, List
+from typing import Any, Dict, List
 
 import numpy as np
 import torch
@@ -19,6 +19,7 @@ from speechain.module.abs import Module
 from speechain.module.transformer.pos_enc import PositionalEncoding
 from speechain.utilbox.data_loading_util import load_model_state_dict, parse_path_args
 from speechain.utilbox.md_util import get_list_strings
+from speechain.utilbox.tensor_util import to_cpu
 from speechain.utilbox.train_util import spk2tensor, text2tensor_and_len
 from speechain.utilbox.yaml_util import load_yaml
 
@@ -143,6 +144,8 @@ class Model(torch.nn.Module, ABC):
         self.non_blocking = non_blocking
         self.distributed = distributed
         self.device = device
+        # whether the pretrained checkpoints used by this model may fall back to the unsafe mode of torch.load()
+        self.trust_checkpoint = model_conf.get("trust_checkpoint", False)
 
         # snapshotting-related argument registration
         self.result_path = result_path
@@ -206,7 +209,9 @@ class Model(torch.nn.Module, ABC):
                     )
 
                 _pt_model = load_model_state_dict(
-                    ptm["path"], map_location=self.device, trust_checkpoint=True
+                    ptm["path"],
+                    map_location=self.device,
+                    trust_checkpoint=self.trust_checkpoint,
                 )
                 mapping = ptm["mapping"] if "mapping" in ptm.keys() else None
                 if mapping is None:
@@ -258,6 +263,9 @@ class Model(torch.nn.Module, ABC):
                 if isinstance(module, tuple(self.default_init_modules)):
                     module.reset_parameters()
 
+            # initialize the third-party backbone whose parameters shouldn't be decided by the general initialization
+            self.backbone_init_fn(model_conf.get("pretrained_backbone", None))
+
         # --- 3. Model Parameter Freezing --- #
         frozen_modules = (
             model_conf["frozen_modules"]
@@ -265,27 +273,42 @@ class Model(torch.nn.Module, ABC):
             else None
         )
         if frozen_modules is not None:
-            if frozen_modules != "all":
-                frozen_modules = (
-                    frozen_modules
-                    if isinstance(frozen_modules, list)
-                    else [frozen_modules]
-                )
-
-            for name, para in self.named_parameters():
-                frozen_flag = False
-                if frozen_modules != "all":
-                    for module in frozen_modules:
-                        frozen_flag = name.startswith(module + ".")
-                else:
-                    frozen_flag = True
-
-                if frozen_flag:
-                    para.requires_grad = False
-                else:
+            frozen_modules = (
+                frozen_modules if isinstance(frozen_modules, list) else [frozen_modules]
+            )
+            for module in frozen_modules:
+                # a module is matched either by its own name or by the prefix of its parameters
+                frozen_paras = [
+                    para
+                    for name, para in self.named_parameters()
+                    if module == "all"
+                    or name == module
+                    or name.startswith(module + ".")
+                ]
+                if len(frozen_paras) == 0:
                     raise RuntimeError(
-                        f"frozen_modules: Parameters of {name} are not found in the model!"
+                        f"frozen_modules: Parameters of {module} are not found in the model!"
                     )
+                for para in frozen_paras:
+                    para.requires_grad = False
+
+    def backbone_init_fn(self, pretrained_backbone: str = None) -> None:
+        """This hook function initializes the backbone built by a third-party package,
+        e.g., a language model of HuggingFace Transformers.
+
+        It is called after the general parameter initialization, so the parameters of the backbone will not be
+        overwritten. It is not called if `pretrained_model` is given in `model_conf` because the parameters of the
+        backbone have been included there.
+
+        Args:
+            pretrained_backbone: str
+                The value of `model_conf['pretrained_backbone']`, i.e., where the pretrained parameters of the backbone
+                come from. None means that the backbone should be randomly initialized.
+        """
+        if pretrained_backbone is not None:
+            raise NotImplementedError(
+                f"{self.__class__.__name__} doesn't support 'pretrained_backbone' in model_conf!"
+            )
 
     @abstractmethod
     def module_init(self, **kwargs) -> None:
@@ -348,9 +371,9 @@ class Model(torch.nn.Module, ABC):
         # if the data is in the form of Dict, recursively process each key-value pair
         if isinstance(data, Dict):
             return {key: self.batch_to_cuda(value) for key, value in data.items()}
-        # if the data is in the form of tensor, put it on GPUs by .cuda()
+        # if the data is in the form of tensor, put it on the device of the current process (GPU or CPU)
         elif isinstance(data, torch.Tensor):
-            return data.cuda(device=self.device, non_blocking=self.non_blocking)
+            return data.to(device=self.device, non_blocking=self.non_blocking)
         # do nothing for other types of data
         else:
             return data
@@ -775,6 +798,19 @@ class Model(torch.nn.Module, ABC):
 
         """
         pass  # raise NotImplementedError
+
+    @staticmethod
+    def batch_metric_to_list(metric: Any, batch_size: int) -> List:
+        """Turn a teacher-forcing metric into a list with one value for each data
+        instance.
+
+        The metrics averaged over the batch are shared by all of its data instances.
+        """
+        # NumPy numbers are refused by the safe mode of torch.load(), so the checkpoints cannot contain them
+        metric = metric.item() if isinstance(metric, np.generic) else to_cpu(metric)
+        if not isinstance(metric, List):
+            metric = [metric]
+        return metric * batch_size if len(metric) == 1 else metric
 
     def evaluate(self, test_batch: Dict, infer_conf: Dict):
         """

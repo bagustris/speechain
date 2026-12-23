@@ -22,7 +22,8 @@ except OSError as e:
     warnings.warn(f"Monitor meets {e} when importing soundfile.")
 
 from abc import ABC, abstractmethod
-from multiprocessing import Event, Process, Queue
+from multiprocessing import Event, JoinableQueue, Process, Queue
+from threading import Thread
 from typing import Dict, List
 
 try:
@@ -34,6 +35,7 @@ except ImportError as e:
 from speechain.model.abs import Model
 from speechain.utilbox.data_loading_util import (
     get_file_birthtime,
+    load_model_state_dict,
     search_file_in_subfolder,
 )
 from speechain.utilbox.data_saving_util import save_data_by_format
@@ -1041,15 +1043,13 @@ class ValidMonitor(Monitor):
             str: The updated epoch message.
         """
 
-        def save_aver_models(
-            aver_epoch_list: List, aver_num: int, aver_model_name: str
-        ):
+        def save_aver_models(aver_epoch_list: List, aver_model_name: str):
             # no average model is saved if there is only one candidate model
             if len(aver_epoch_list) == 1:
                 return ""
 
             # sum up the parameters of all best models
-            avg_model = None
+            avg_model, avg_keys, loaded_num = None, [], 0
             for epoch in aver_epoch_list:
                 _tgt_model_path = os.path.join(
                     self.model_save_path, f"epoch_{epoch}.pth"
@@ -1058,16 +1058,20 @@ class ValidMonitor(Monitor):
                 if not os.path.exists(_tgt_model_path):
                     continue
 
-                _avg = None
-                # access self.model_save_path from the outer scope
-                if avg_model is not None:
-                    _avg = torch.load(_tgt_model_path, map_location="cpu")
+                curr_model = load_model_state_dict(_tgt_model_path, map_location="cpu")
+                loaded_num += 1
+                if avg_model is None:
+                    avg_model = curr_model
+                    # the tied parameters (e.g., the input and output embeddings of an LLM) share the same memory,
+                    # so only one of their names is involved in the in-place calculation below
+                    memory2key = {
+                        (para.data_ptr(), para.shape) if para.numel() > 0 else key: key
+                        for key, para in avg_model.items()
+                    }
+                    avg_keys = list(memory2key.values())
                 else:
-                    avg_model = torch.load(_tgt_model_path, map_location="cpu")
-
-                if _avg is not None:
-                    for key in avg_model.keys():
-                        avg_model[key] += _avg[key]
+                    for key in avg_keys:
+                        avg_model[key] += curr_model[key]
 
             # if no average model, skip this function and return an empty string
             if avg_model is None:
@@ -1075,9 +1079,9 @@ class ValidMonitor(Monitor):
             else:
                 # for the parameters whose dtype is int, averaging is not performed
                 # reference: https://github.com/espnet/espnet/blob/5fa6dcc4e649dc66397c629d0030d09ecef36b80/espnet2/main_funcs/average_nbest_models.py#L90
-                for key in avg_model.keys():
+                for key in avg_keys:
                     if not str(avg_model[key].dtype).startswith("torch.int"):
-                        avg_model[key] /= aver_num
+                        avg_model[key] /= loaded_num
 
                 # save the average model
                 _aver_model_path = os.path.join(self.model_save_path, aver_model_name)
@@ -1103,7 +1107,6 @@ class ValidMonitor(Monitor):
                     aver_epoch_list=list(
                         self.best_model_performance[_metric_name].keys()
                     ),
-                    aver_num=len(self.best_model_performance[_metric_name]),
                     aver_model_name=f"{_model_num}_{_metric_name}_average.pth",
                 )
 
@@ -1113,7 +1116,6 @@ class ValidMonitor(Monitor):
                 aver_epoch_list=list(
                     range(self.epoch, self.epoch - self.last_model_number, -1)
                 )[::-1],
-                aver_num=self.last_model_number,
                 aver_model_name=f"{self.last_model_number}_last_average.pth",
             )
 
@@ -1381,37 +1383,23 @@ class TrainValidMonitor(object):
         self.valid_monitor.load_state_dict(state_dict["valid_monitor"])
 
 
-def data_saving_logs(proc_id: int, logs_queue: Queue, wait_time: int = 1):
-    """Continuously monitors a queue for log data to save. If logs are available, they
-    are retrieved from the queue and saved in the appropriate format. If the queue is
-    empty, the function pauses for a specified wait time before checking again. In case
-    of any exceptions during this process, a warning is issued and the function
+def data_saving_logs(logs_queue: JoinableQueue):
+    """Continuously save the data in a queue to the disk in the appropriate format. In
+    case of any exceptions during this process, a warning is issued and the function
     continues.
 
     Args:
-        proc_id (int):
-            The identifier of the current process.
-        logs_queue (Queue):
+        logs_queue (JoinableQueue):
             The queue containing log data to be saved.
-        wait_time (int, optional):
-            The number of seconds to wait before checking the queue again if it is empty. Defaults to 1.
-
-    Returns:
-        None
     """
     while True:
+        log = logs_queue.get()
         try:
-            # Continually check if the logs_queue has items to be saved
-            if not logs_queue.empty():
-                log = logs_queue.get()
-                save_data_by_format(**log)
-            else:
-                # If the queue is empty, pause for a specified wait time
-                time.sleep(wait_time)
+            save_data_by_format(**log)
         except Exception as e:
-            warnings.warn(
-                f"Process {proc_id} encountered an exception in data_saving_logs(): {e}. Continuing operation."
-            )
+            warnings.warn(f"data_saving_logs() meets an error: {e}.")
+        finally:
+            logs_queue.task_done()
 
 
 class TestMonitor(Monitor):
@@ -1425,7 +1413,7 @@ class TestMonitor(Monitor):
             Frequency of reporting in steps.
         bad_cases_selection (List[List]):
             Criteria for selecting bad cases, if any.
-        data_saving_logs_queue (Queue):
+        data_saving_logs_queue (JoinableQueue):
             Queue object for storing logs to be saved.
         prev_test_time (float):
             Time of the previous test, used to calculate elapsed time.
@@ -1453,18 +1441,22 @@ class TestMonitor(Monitor):
             self.bad_cases_selection = [self.bad_cases_selection]
 
         # initialize the snapshooter of the monitor
-        self.data_saving_logs_queue = Queue()
+        self.data_saving_logs_queue = JoinableQueue()
         # create daemon processes for data saving
         assert (
             args.saving_proc_num >= 1
         ), "'saving_proc_num' should be an integer larger than 1!"
         self.saving_proc_num = args.saving_proc_num
-        for proc_id in range(self.saving_proc_num):
+        self.data_saving_procs = [
             Process(
                 target=data_saving_logs,
-                args=(proc_id, self.data_saving_logs_queue),
+                args=(self.data_saving_logs_queue,),
                 daemon=True,
-            ).start()
+            )
+            for _ in range(self.saving_proc_num)
+        ]
+        for proc in self.data_saving_procs:
+            proc.start()
 
     def start_epoch(self, total_step_num: int):
         """Starts a new testing epoch.
@@ -1481,6 +1473,26 @@ class TestMonitor(Monitor):
         if not hasattr(self, "finished_group_num"):
             self.finished_group_num = 0
 
+    @staticmethod
+    def check_results(test_results: Dict[str, Dict], test_index: List[str]):
+        """Make sure that there is a result for each data instance before `step()`.
+
+        Args:
+            test_results (Dict[str, Dict]): Results of the test step.
+            test_index (List[str]): Indexes of the tests.
+        """
+        for name, result in test_results.items():
+            # a single value (e.g., the teacher-forcing accuracy) is shared by all the data instances in the batch
+            if not isinstance(result["content"], List):
+                result["content"] = [result["content"]] * len(test_index)
+            # the results are matched with the indices by their positions
+            if len(result["content"]) != len(test_index):
+                raise RuntimeError(
+                    f"There are {len(result['content'])} results of '{name}' for the {len(test_index)} data instances "
+                    f"{test_index}! If the invalid instances (e.g., the ones with empty text) are skipped by your "
+                    f"Dataset, please remove them from your metadata files."
+                )
+
     def step(self, step_num: int, test_results: Dict[str, Dict], test_index: List[str]):
         """Executes a single test step and logs the results.
 
@@ -1496,9 +1508,6 @@ class TestMonitor(Monitor):
             if result["format"].lower() == "txt":
                 if name not in self.step_info.keys():
                     self.step_info[name] = dict()
-
-                if not isinstance(result["content"], List):
-                    result["content"] = [result["content"]]
 
                 for index, content in zip(test_index, result["content"]):
                     # for the List-type element, turn it into its string format
@@ -1530,6 +1539,7 @@ class TestMonitor(Monitor):
 
         # monitor the approximate size of the queue to be more memory-friendly
         while self.data_saving_logs_queue.qsize() > 5 * self.saving_proc_num:
+            self.check_saving_procs()
             self.logger.warning(
                 f"There has been more than {3 * self.saving_proc_num} batches in data_saving_logs_queue, "
                 f"so the data generation is paused for 30 seconds."
@@ -1603,22 +1613,27 @@ class TestMonitor(Monitor):
         if test_step_message is not None:
             self.logger.info(test_step_message)
 
-    def wait_empty_queues(self, sleep_time: int = 60):
-        """Waits until the log queue is empty before continuing.
+    def check_saving_procs(self):
+        """Report the killed data saving processes.
 
-        Args:
-            sleep_time (int, optional): Time to wait in seconds when the queue is not empty. Defaults to 60.
+        The data held by them is lost, so the queue will never be finished.
         """
-        while True:
-            if self.data_saving_logs_queue.empty():
-                # wait for one more time when the queue becomes empty to left enough time for data saving
-                time.sleep(sleep_time)
-                break
-            else:
-                self.logger.info(
-                    f"The data saving process is still working. Waiting for {sleep_time} seconds."
-                )
-                time.sleep(sleep_time)
+        if not all(proc.is_alive() for proc in self.data_saving_procs):
+            # otherwise, the main process would wait for the remaining data to be received at the exit
+            self.data_saving_logs_queue.cancel_join_thread()
+            raise RuntimeError(
+                "A data saving process has been killed, so some testing results are lost! "
+                "Please check the memory of your machine and do the testing again."
+            )
+
+    def wait_empty_queues(self):
+        """Wait until all the data in the queue has been saved to the disk."""
+        waiter = Thread(target=self.data_saving_logs_queue.join, daemon=True)
+        waiter.start()
+        while waiter.is_alive():
+            waiter.join(timeout=1)
+            if waiter.is_alive():
+                self.check_saving_procs()
 
         # If using distributed training, synchronize all processes before continuing
         if self.distributed:
@@ -1660,9 +1675,10 @@ class TestMonitor(Monitor):
         # --- Gather the checkpoint information of all the processes --- #
         # load the checkpoint of rank0 and delete testing time information
         self.load_state_dict(
-            torch.load(os.path.join(self.result_path, "rank0_tmp", "checkpoint.pth"))[
-                "monitor"
-            ]
+            torch.load(
+                os.path.join(self.result_path, "rank0_tmp", "checkpoint.pth"),
+                weights_only=True,
+            )["monitor"]
         )
         self.step_info.pop("group_time")
         self.step_info.pop("total_time")
@@ -1670,7 +1686,8 @@ class TestMonitor(Monitor):
         if self.distributed:
             for rank in range(1, torch.distributed.get_world_size()):
                 _tmp_dict = torch.load(
-                    os.path.join(self.result_path, f"rank{rank}_tmp", "checkpoint.pth")
+                    os.path.join(self.result_path, f"rank{rank}_tmp", "checkpoint.pth"),
+                    weights_only=True,
                 )["monitor"]["step_info"]
                 for key in self.step_info.keys():
                     self.step_info[key].update(_tmp_dict[key])
@@ -1686,6 +1703,7 @@ class TestMonitor(Monitor):
                     os.path.join(self.result_path, key),
                     list(self.step_info[key].items()),
                     fmt="%s",
+                    encoding="utf-8",
                 )
             # normal .txt files have the prefix 'idx2' attached at the beginning of their names
             else:
@@ -1693,6 +1711,7 @@ class TestMonitor(Monitor):
                     os.path.join(self.result_path, f"idx2{key}"),
                     list(self.step_info[key].items()),
                     fmt="%s",
+                    encoding="utf-8",
                 )
 
         # --- Gather all the save-during-testing files & Generate their path files --- #
@@ -1730,7 +1749,10 @@ class TestMonitor(Monitor):
 
             idx2path = list(sorted(idx2path.items(), key=lambda x: x[0]))
             np.savetxt(
-                os.path.join(self.result_path, f"idx2{file_name}"), idx2path, fmt="%s"
+                os.path.join(self.result_path, f"idx2{file_name}"),
+                idx2path,
+                fmt="%s",
+                encoding="utf-8",
             )
 
         # --- Group-level Evaluation Report Production --- #
@@ -1813,7 +1835,7 @@ class TestMonitor(Monitor):
                     first_col=list(table_contents.keys()),
                     headers=table_headers,
                 )
-        np.savetxt(result_path, [result_string], fmt="%s")
+        np.savetxt(result_path, [result_string], fmt="%s", encoding="utf-8")
 
         # --- Top-N Bad Cases Presentation --- #
         # only present topn bad cases if instance_reports.md is given
@@ -1840,7 +1862,9 @@ class TestMonitor(Monitor):
                             f"**{s_index}**"
                             + self.step_info["instance_reports.md"][s_index]
                         )
-                    np.savetxt(result_path, [sample_reports], fmt="%s")
+                    np.savetxt(
+                        result_path, [sample_reports], fmt="%s", encoding="utf-8"
+                    )
 
         # --- Histograms Plotting --- #
         # remove the old figures if have

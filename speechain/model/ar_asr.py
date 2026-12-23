@@ -510,8 +510,9 @@ class ARASR(Model):
 
         return dict(
             ctc_text_confid=ctc_text_confid.clone().detach(),
-            ctc_cer=np.mean([ctc_cer_wer[i][0] for i in range(len(ctc_cer_wer))]),
-            ctc_wer=np.mean([ctc_cer_wer[i][1] for i in range(len(ctc_cer_wer))]),
+            # NumPy numbers are refused by the safe mode of torch.load(), so the checkpoints cannot contain them
+            ctc_cer=float(np.mean([cer for cer, _ in ctc_cer_wer])),
+            ctc_wer=float(np.mean([wer for _, wer in ctc_cer_wer])),
             ctc_text=ctc_recover_text,
         )
 
@@ -828,7 +829,7 @@ class ARASR(Model):
                 _lm_model_para = load_model_state_dict(
                     parse_path_args(self.lm_model_path),
                     map_location=self.device,
-                    trust_checkpoint=True,
+                    trust_checkpoint=self.trust_checkpoint,
                 )
                 lm_model_para = OrderedDict()
                 for key, para in _lm_model_para.items():
@@ -908,9 +909,7 @@ class ARASR(Model):
                 for key, content in tf_results.items():
                     outputs[key] = dict(
                         format="txt",
-                        content=(
-                            content if isinstance(content, List) else to_cpu(content)
-                        ),
+                        content=self.batch_metric_to_list(content, len(text)),
                     )
 
                 # the last token is meaningless because the text is padded with eos at the end
@@ -1046,8 +1045,8 @@ class ARASR(Model):
                 extra_string_list=align_table_list if align_table_list else None,
             )
 
-        # not return the supervised metrics in the decoding-only mode
-        if not decode_only:
+        # not return the supervised metrics in the decoding-only mode or without the reference
+        if not decode_only and text is not None:
             outputs.update(
                 cer=dict(format="txt", content=cer_list),
                 wer=dict(format="txt", content=wer_list),

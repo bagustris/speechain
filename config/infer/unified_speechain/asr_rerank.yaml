@@ -1,0 +1,12 @@
+##############################################################################
+# Speech chain inference configuration: ASR where the candidates are reranked by the TTS direction of the same model
+# Usage: bash recipes/run.sh --task unified_speechain --dataset ljspeech --exp_cfg {your-exp_cfg} --train false \
+#          --infer_cfg config/infer/unified_speechain/asr_rerank.yaml
+# For the details of all available arguments, please refer to inference() in speechain/model/speech_chain_lm.py and
+# generate_candidates() in speechain/infer_func/causal_lm_decoding.py
+# ############################################################################
+
+task: asr
+asr:
+  beam_size: 8
+  cycle_weight: 0.5

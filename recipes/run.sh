@@ -25,7 +25,11 @@ function print_help_message {
     [--train_num_workers TRAIN_NUM_WORKERS] \\              # The value of 'train_num_workers' given to runner.py (default: none)
     [--valid_num_workers VALID_NUM_WORKERS] \\              # The value of 'valid_num_workers' given to runner.py (default: none)
     [--test_num_workers TEST_NUM_WORKERS] \\                # The value of 'test_num_workers' given to runner.py (default: none)
+    [--num_workers NUM_WORKERS] \\                          # The value given to the three arguments above at the same time (default: none)
     [--accum_grad ACCUM_GRAD] \\                            # The value of 'accum_grad' given to runner.py (default: none)
+    [--ft_factor FT_FACTOR] \\                            # The value of 'ft_factor' given to runner.py (default: none)
+    [--amp_dtype fp16 or bf16] \\                           # The value of 'amp_dtype' given to runner.py (default: none)
+    [--trust_checkpoint false or true] \\                   # Whether to load old checkpoints in the unsafe mode. Only for the ones you trust (default: false)
     --task TASK \\                                          # The name of the task folder you want to run in ${SPEECHAIN_ROOT}/recipes/
     --dataset DATASET \\                                    # The name of the dataset folder you want to run in ${SPEECHAIN_ROOT}/recipes/{task}
     [--subset SUBSET] \\                                    # The name of the subset folder you want to run in ${SPEECHAIN_ROOT}/recipes/{task}/{subset} (default: none)
@@ -82,6 +86,9 @@ train_num_workers=
 valid_num_workers=
 test_num_workers=
 accum_grad=
+ft_factor=
+amp_dtype=
+trust_checkpoint=false
 
 
 ### get args from the command line ###
@@ -165,15 +172,35 @@ while getopts ":h-:" optchar; do
           val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
           test_num_workers=${val}
           ;;
+        num_workers)
+          val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
+          train_num_workers=${val}
+          valid_num_workers=${val}
+          test_num_workers=${val}
+          ;;
         accum_grad)
           val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
           accum_grad=${val}
           ;;
+        ft_factor)
+          val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
+          ft_factor=${val}
+          ;;
+        amp_dtype)
+          val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
+          amp_dtype=${val}
+          ;;
+        trust_checkpoint)
+          val="${!OPTIND}"; OPTIND=$(( OPTIND + 1 ))
+          trust_checkpoint=${val}
+          ;;
         help)
           print_help_message
           ;;
-        ?)
-          echo "Unknown variable $OPTARG"
+        *)
+          # the arguments behind an unknown one would be ignored silently
+          echo "Unknown argument --${OPTARG}! Please run '$0 --help' for the available ones." >&2
+          exit 1
           ;;
       esac
       ;;
@@ -245,6 +272,21 @@ fi
 #
 if [ -n "${accum_grad}" ];then
   args="${args} --accum_grad ${accum_grad}"
+fi
+
+#
+if [ -n "${ft_factor}" ];then
+  args="${args} --ft_factor ${ft_factor}"
+fi
+
+#
+if [ -n "${amp_dtype}" ];then
+  args="${args} --amp_dtype ${amp_dtype}"
+fi
+
+#
+if ${trust_checkpoint};then
+  args="${args} --trust_checkpoint True"
 fi
 
 #

@@ -56,6 +56,7 @@ dataset_conf:
     /dataset
         /abs.py             # Abstract class of Dataset. Base of all Dataset implementations.
         /speech_text.py     # Dataset implementation of speech-text datasets. Mainly used for ASR and TTS models.
+        /unit_text.py       # Dataset implementation of discrete speech units and text. Used for LLM-based speech chain models.
 ```
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/speechain/datasets#table-of-contents)
 

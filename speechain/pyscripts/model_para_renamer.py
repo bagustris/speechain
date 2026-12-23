@@ -47,7 +47,9 @@ def modify_para_and_save(
     model_file_path: List[str], para_mapping: Dict, save_path: str = None
 ):
     for m_f_p in tqdm(model_file_path):
-        model_para = torch.load(m_f_p, map_location=torch.device("cpu"))
+        model_para = torch.load(
+            m_f_p, map_location=torch.device("cpu"), weights_only=True
+        )
         _src_modules = OrderedDict()
         # loop each name-parameter pair in the model
         for name, para in model_para.items():

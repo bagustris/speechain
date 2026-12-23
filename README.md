@@ -16,6 +16,7 @@ Anytime you encounter problems when using our toolkit, please don't hesitate to 
 
 ## Machine Speech Chain
 * Offline TTS→ASR Chain
+* [Unified Speech Chain](recipes/unified_speechain/README.md): a single language model for ASR, TTS, and speech-to-speech
 
 
 ## Toolkit Characteristics
@@ -42,7 +43,7 @@ Below are the simple, most important features that SpeeChain can do. You may che
   * Histogram visualization for the distribution of evaluation metrics
   * TopN bad case analysis for better model diagnosis.
 * **Model Inference:**
-  * Standalone inference engine (`speechain/inference.py`) that applies a trained ASR/TTS model directly to your own inputs: transcribe your audio files (wav/flac) or synthesize your raw sentences with only the experiment folder of a trained model.
+  * Standalone inference engine (`speechain/inference.py`) that applies a trained ASR/TTS model directly to your own inputs: transcribe your audio files (wav/flac), synthesize your raw sentences, or do both (speech-to-speech) with only the experiment folder of a trained model.
   * Off-the-shelf inference configurations under `config/infer/` (greedy/beam-search/CTC-LM joint decoding for ASR; HiFi-GAN/Griffin-Lim vocoding for TTS) shared across recipes.
   * Safe checkpoint loading by default (`torch.load` with `weights_only=True`) with an opt-in `--trust_checkpoint` fallback for legacy checkpoints.
 

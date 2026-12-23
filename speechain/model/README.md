@@ -88,6 +88,7 @@ The first-level key must be **model** to notify the framework of the model confi
         /abs.py     # Abstract Model class. Base of all Model implementations.
         /asr.py     # All the model implementations of ASR.
         /tts.py     # All the model implementations of TTS.
+        /speech_chain_lm.py     # The unified ASR and TTS model based on a pretrained LLM.
 ```
 
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/speechain/model#table-of-contents)

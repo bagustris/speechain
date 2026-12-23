@@ -2,8 +2,8 @@
 
 # 1. Create the speechain environment if there is no environment named speechain
 
-# Set the python version, if use other than 3.9, modify environment.yaml
-PYTHON_VERSION=3.9
+# Set the python version, if use other than 3.12, modify environment.yaml
+PYTHON_VERSION=3.12
 echo "Installing speechain env using Python version: $PYTHON_VERSION"
 
 speechain_envir=$(conda env list | grep speechain)

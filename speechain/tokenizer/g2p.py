@@ -1,7 +1,10 @@
+import re
 from typing import List
 
+import nltk
 import torch
 from g2p_en import G2p
+from g2p_en.expand import normalize_numbers
 
 from speechain.tokenizer.abs import Tokenizer
 
@@ -109,6 +112,67 @@ cmu_phn_list = [
 ]
 
 
+def build_g2p() -> G2p:
+    """Build the grapheme-to-phoneme converter.
+
+    g2p_en only downloads the part-of-speech tagger for NLTK 3.8 and earlier versions, so the one used by the later
+    versions is downloaded here.
+    """
+    try:
+        nltk.data.find("taggers/averaged_perceptron_tagger_eng")
+    except LookupError:
+        nltk.download("averaged_perceptron_tagger_eng")
+    return G2p()
+
+
+def expand_numbers(text: str) -> str:
+    """Spell out the numbers in a sentence, e.g., '1999' -> 'nineteen ninety-nine'.
+
+    The numbers with 20 or more characters are read digit by digit. They seldom appear in real text but may be generated
+    by ASR models, and g2p_en crashes if a number is too long to have a name in English.
+    """
+    text = re.sub(
+        r"[0-9][0-9,]{18,}[0-9]", lambda m: " ".join(re.findall("[0-9]", m[0])), text
+    )
+    return normalize_numbers(text)
+
+
+def text2phn(text: str, g2p: G2p, stress: bool = True) -> List[str]:
+    """Convert a sentence into the phoneme list used by the whole toolkit.
+
+    Both the dumped phonemes for training and the on-the-fly phonemes for inference come from this function, so
+    they always share the same format.
+
+    Args:
+        text: str
+            The sentence to be converted.
+        g2p: G2p
+            The grapheme-to-phoneme converter.
+        stress: bool = True
+            Whether to retain the stress marks of the vowels, e.g., 'AH0'.
+
+    Returns: List[str]
+        The phoneme list where the words are separated by '<space>'.
+    """
+    phn_list = []
+    for phn in g2p(expand_numbers(text)):
+        if phn in abnormal_phns:
+            continue
+        elif phn == " ":
+            phn_list.append("<space>")
+        elif phn not in cmu_phn_list:
+            # punctuation marks take the place of the blank before them
+            if phn_list and phn_list[-1] == "<space>":
+                phn_list[-1] = phn
+            else:
+                phn_list.append(phn)
+        elif not stress and phn[-1].isdigit():
+            phn_list.append(phn[:-1])
+        else:
+            phn_list.append(phn)
+    return phn_list
+
+
 class GraphemeToPhonemeTokenizer(Tokenizer):
     """Tokenizer implementation that converts the input sentence string into phoneme
     tokens by the g2p package.
@@ -139,31 +203,13 @@ class GraphemeToPhonemeTokenizer(Tokenizer):
         if not no_sos:
             tokens.append(self.sos_eos_idx)
 
-        # when input text is a dumped phoneme list
-        if isinstance(text, List):
-            tokens += [
-                (
-                    self.token2idx[token]
-                    if token in self.token2idx.keys()
-                    else self.unk_idx
-                )
-                for token in text
-            ]
-        # when input text is a raw string
-        else:
+        # when input text is a raw string, turn it into the same format as the dumped phoneme lists
+        if not isinstance(text, List):
             # initialize g2p convertor lazily during training
             if not hasattr(self, "g2p"):
-                self.g2p = G2p()
-            phonemes = self.g2p(text)
-            for phn in phonemes:
-                if phn in abnormal_phns:
-                    continue
-                elif phn == " ":
-                    tokens.append(self.space_idx)
-                elif phn not in self.token2idx.keys():
-                    tokens.append(self.unk_idx)
-                else:
-                    tokens.append(self.token2idx[phn])
+                self.g2p = build_g2p()
+            text = text2phn(text, self.g2p)
+        tokens += [self.token2idx.get(phn, self.unk_idx) for phn in text]
 
         # whether to attach eos at the end of the tokens
         if not no_eos:

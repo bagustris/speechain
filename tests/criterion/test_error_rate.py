@@ -88,3 +88,7 @@ class TestErrorRate:
         er = ErrorRate(tokenizer=tok)
         cer, wer = er(["abc"], ["abc"])
         assert cer[0] == 0.0
+
+    def test_empty_reference(self):
+        er = ErrorRate(tokenizer=_MockTokenizer())
+        assert er(["", "ab"], ["", ""]) == ([0, 2], [0, 1])

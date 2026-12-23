@@ -12,6 +12,7 @@ Every task sub-folder hosts second-level sub-folders that pertain to individual 
    1. [ASR (Automatic Speech Recognition)](https://github.com/bagustris/SpeeChain/tree/main/recipes#automatic-speech-recognition-asr)
    2. [TTS (Text-To-Speech Synthesis)](https://github.com/bagustris/SpeeChain/tree/main/recipes#text-to-speech-synthesis-tts)
    3. [Offline TTS-to-ASR Chain](https://github.com/bagustris/SpeeChain/tree/main/recipes#offline-tts-to-asr-chain)
+   4. [Unified Speech Chain](https://github.com/bagustris/SpeeChain/tree/main/recipes#unified-speech-chain)
 2. [**Experimental File System**](https://github.com/bagustris/SpeeChain/tree/main/recipes#experimental-file-system)
 
 
@@ -67,6 +68,17 @@ Refer to this sample structure for an overview of how the offline TTS-to-ASR Cha
             /exp_cfg                # Experimental configuration files
         /train-960          # ASR Labeled data: LibriSpeech_train-960
             ...
+```
+
+👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/recipes#table-of-contents)
+
+### [Unified Speech Chain](https://github.com/bagustris/SpeeChain/tree/main/recipes/unified_speechain#unified-speech-chain-by-a-single-language-model)
+A single language model is trained for both ASR and TTS.
+```
+/unified_speechain
+    /ljspeech               # Speech chain recipes for the LJSpeech dataset
+        /data_cfg               # Data loading configuration files used to label the unlabeled data
+        /exp_cfg                # Experimental configuration files
 ```
 
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/recipes#table-of-contents)

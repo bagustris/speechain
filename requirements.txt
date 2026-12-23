@@ -1,18 +1,27 @@
+edit-distance
+editdistance
 g2p_en
 GPUtil
 h5py
+huggingface-hub
+joblib>=1.5
 matplotlib
 numpy
-pyworld-prebuild # pyworld has issue with python 12: use pyworld-prebuild
+packaging
+pandas
+pytest
+pyworld-prebuilt # pyworld has issue with python 12: use pyworld-prebuilt
 PyYAML
 ruamel.yaml
 scipy
 seaborn
 sentencepiece
+setuptools<81 # pyworld needs pkg_resources, which has been removed in the later versions
 SoundFile
-torch
+tensorboard
+textgrid
+torch>=2.4
 torchaudio
 torchvision
 tqdm
-textgrid
-edit-distance
+transformers>=5.0

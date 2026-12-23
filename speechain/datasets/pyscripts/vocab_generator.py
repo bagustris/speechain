@@ -9,10 +9,10 @@ import os
 import shutil
 import sys
 from collections import Counter
+from functools import partial
 
 import numpy as np
 import sentencepiece as spm
-from g2p_en import G2p
 from tqdm import tqdm
 
 # Add SPEECHAIN_ROOT to the path so that this script can be executed directly
@@ -23,7 +23,7 @@ _SPEECHAIN_ROOT = os.path.dirname(
 if _SPEECHAIN_ROOT not in sys.path:
     sys.path.insert(0, _SPEECHAIN_ROOT)
 
-from speechain.tokenizer.g2p import abnormal_phns, cmu_phn_list
+from speechain.tokenizer.g2p import build_g2p, text2phn
 from speechain.tokenizer.sp import SentencePieceTokenizer
 from speechain.utilbox.data_loading_util import load_idx2data_file, parse_path_args
 from speechain.utilbox.dump_util import get_readable_number
@@ -307,36 +307,14 @@ def generate_vocab_g2p(
         "stress",
         "no-stress",
     ], "vocab_size for g2p should be one of ['stress', 'no-stress']!"
-    g2p = G2p()
-
-    def text2phn_list(x: str):
-        _phn_list, phn_list = g2p(x), []
-        for phn in _phn_list:
-            if phn in abnormal_phns:
-                continue
-
-            if phn == " ":
-                phn_list.append("<space>")
-            # punctuation marks
-            elif phn not in cmu_phn_list:
-                # remove the blank before punctuation marks
-                # (phn_list may be empty when the sentence starts with a punctuation mark)
-                if phn_list and phn_list[-1] == "<space>":
-                    phn_list[-1] = phn
-                else:
-                    phn_list.append(phn)
-            elif vocab_size == "no-stress" and phn[-1].isdigit():
-                phn_list.append(phn[:-1])
-            else:
-                phn_list.append(phn)
-        return phn_list
+    g2p = build_g2p()
 
     # --- Vocabulary List Generation --- #
     save_token_vocab(
         save_path=save_path,
         text_path=text_path,
         txt_format=txt_format,
-        text2tokens_func=text2phn_list,
+        text2tokens_func=partial(text2phn, g2p=g2p, stress=vocab_size == "stress"),
         vocab_size=vocab_size,
         save_idx2text=True,
         save_idx2text_len=True,

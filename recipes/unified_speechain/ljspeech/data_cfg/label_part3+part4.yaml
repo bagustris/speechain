@@ -1,0 +1,20 @@
+# The half of the training set regarded as the unlabeled data of the speech chain
+data_root: data/ljspeech/data/speech_chain
+
+test:
+  part3+part4:
+    type: abs.Iterator
+    conf:
+      dataset_type: unit_text.UnitTextDataset
+      dataset_conf:
+        main_data:
+          unit: !ref <data_root>/train/idx2unit
+          text: !ref <data_root>/train/idx2raw_text
+          phn: !ref <data_root>/train/idx2phn
+        data_selection:
+          - group
+          - - part3
+            - part4
+          - !ref <data_root>/train/idx2part
+      shuffle: False
+      batch_size: 128

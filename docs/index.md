@@ -21,6 +21,7 @@ Anytime you encounter problems when using our toolkit, please don't hesitate to 
 
 ## Machine Speech Chain
 * Offline TTS→ASR Chain
+* [Unified Speech Chain](unified_speechain.md): a single language model for ASR, TTS, and speech-to-speech
 
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain#table-of-contents)
 
@@ -75,6 +76,7 @@ Anytime you encounter problems when using our toolkit, please don't hesitate to 
 │   ├── asr
 │   ├── lm
 │   ├── offline_tts2asr
+│   ├── unified_speechain
 │   ├── run.sh
 │   └── tts
 ├── requirements.txt

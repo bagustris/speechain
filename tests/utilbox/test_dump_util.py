@@ -144,3 +144,9 @@ class TestGetReadableMemory:
     def test_invalid_type_raises(self):
         with pytest.raises(TypeError):
             get_readable_memory("1024")
+
+
+class TestRawFormat:
+    def test_natural_format_is_retained(self):
+        text = '"Müller\'s"  café;  in 1999 (sic)'
+        assert en_text_process(text, "raw") == '"Müller\'s" café; in 1999 (sic)'

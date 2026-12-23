@@ -1,0 +1,143 @@
+##############################################################################
+# Model: a single decoder-only LLM for both ASR and TTS (Qwen2.5-0.5B, 24 layers)
+# Tokens: LLM tokens for text (no phonemes); 1000 discrete units of multilingual HuBERT for speech
+# Losses: cross entropy of TTS + cross entropy of ASR
+# Training: random 80% of LJSpeech
+# Validation: random 10% of LJSpeech
+# Testing: random 10% of LJSpeech
+# Required GPUs: 1 × NVIDIA GPU with bfloat16 support and 32GB memory
+#   For smaller GPUs, please reduce batch_len and increase accum_grad by the same factor.
+# ############################################################################
+
+
+###################################
+# Experiment Parameters and setup #
+###################################
+# dataset-related
+# if your dumped dataset is outside the toolkit folder, please change data_root
+data_root: data/ljspeech/data/speech_chain
+
+# model-related
+backbone: Qwen/Qwen2.5-0.5B
+unit_num: 1000
+
+# batch-related, batch_len is roughly the number of the tokens for one direction (TTS or ASR) in a batch
+batch_len: 4800
+
+# optimizer-related, total_steps should be close to num_epochs * the number of batches in an epoch / accum_grad
+learning_rate: 1.0e-4
+warmup_steps: 300
+total_steps: 6340
+
+# running-related
+seed: 0
+train_num_workers: 4
+valid_num_workers: 2
+pin_memory: True
+non_blocking: True
+
+# gradient-related
+use_amp: True
+amp_dtype: bf16
+accum_grad: 1
+grad_clip: 1.0
+
+# multi-GPU-related
+ngpu: 1
+gpus: null # null means the GPUs with the largest free memory will be used
+
+# training-related
+train: False
+num_epochs: 10
+best_model_selection: !list
+  - !tuple (valid, accuracy, max, 1)
+last_model_number: 1
+
+# testing-related
+test: True
+test_model: latest
+infer_cfg: !list
+  - config/infer/unified_speechain/tts_rerank.yaml
+  - config/infer/unified_speechain/asr_rerank.yaml
+
+
+
+##############################
+# Data Loading Configuration #
+##############################
+data_cfg:
+  train:
+    type: block.BlockIterator
+    conf:
+      dataset_type: unit_text.UnitTextDataset
+      dataset_conf:
+        main_data:
+          unit: !ref <data_root>/train/idx2unit
+          text: !ref <data_root>/train/idx2raw_text
+          phn: !ref <data_root>/train/idx2phn
+      shuffle: True
+      is_descending: True
+      batch_len: !ref <batch_len>
+
+  valid:
+    type: abs.Iterator
+    conf:
+      dataset_type: unit_text.UnitTextDataset
+      dataset_conf:
+        main_data:
+          unit: !ref <data_root>/valid/idx2unit
+          text: !ref <data_root>/valid/idx2raw_text
+          phn: !ref <data_root>/valid/idx2phn
+      shuffle: False
+      batch_size: 32
+
+  test:
+    test:
+      type: abs.Iterator
+      conf:
+        dataset_type: unit_text.UnitTextDataset
+        dataset_conf:
+          main_data:
+            unit: !ref <data_root>/test/idx2unit
+            text: !ref <data_root>/test/idx2raw_text
+            phn: !ref <data_root>/test/idx2phn
+        shuffle: False
+        batch_size: 64
+
+
+
+####################################
+# Model Construction Configuration #
+####################################
+train_cfg:
+  model:
+    model_type: speech_chain_lm.SpeechChainLM
+    model_conf:
+      pretrained_backbone: !ref <backbone>
+      customize_conf:
+        tokenizer_conf:
+          unit_num: !ref <unit_num>
+          tts_phn: False
+        task_weights:
+          tts: 1.0
+          asr: 1.0
+
+    module_conf:
+      backbone: !ref <backbone>
+
+    criterion_conf:
+      label_smoothing: 0.1
+
+  optim_sches:
+    type: cosine.CosineDecayLr
+    conf:
+      optim_type: AdamW
+      optim_conf:
+        lr: !ref <learning_rate>
+        betas:
+          - 0.9
+          - 0.999
+        weight_decay: 0.01
+        fused: True
+      warmup_steps: !ref <warmup_steps>
+      total_steps: !ref <total_steps>

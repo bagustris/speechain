@@ -4,13 +4,12 @@ Affiliation: NAIST
 Date: 2022.07
 """
 
-import itertools
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 import torch
-from torch.cuda.amp import GradScaler
+from torch.amp import GradScaler
 
 from speechain.model.abs import Model
 from speechain.utilbox.import_util import import_class
@@ -36,6 +35,7 @@ class OptimScheduler(ABC):
         updated_modules: List[str] = None,
         step_per_update: int = 1,
         use_amp: bool = True,
+        amp_dtype: str = "fp16",
         accum_grad: int = 1,
         ft_factor: float = 1.0,
         grad_clip: float = 1.0,
@@ -53,10 +53,12 @@ class OptimScheduler(ABC):
                 The pointer to the model whose parameters will be optimized by the built-in `torch.optim.Optimizer`.
             distributed: bool = False
                 Whether the model to be optimized is distributed to multiple GPUs.
-                If True, gradient accumulation will be done asynchronously in the DDP mode to speed up training.
             use_amp: bool = True
                 Whether the Automatic Mixed Precision (AMP) technique is used during back-propagation.
-                If True, a built-in `torch.cuda.amp.GradScaler` will be initialized to calculate the gradients.
+                If True, a built-in `torch.amp.GradScaler` will be initialized to calculate the gradients.
+            amp_dtype: str = 'fp16'
+                The precision of AMP. The gradients are only scaled for 'fp16' because 'bf16' has the same dynamic
+                range as the full precision.
             accum_grad: int = 1
                 The number of steps to accumulate gradients before optimization.
                 The larger this argument is, the larger your virtual batches will be.
@@ -72,8 +74,8 @@ class OptimScheduler(ABC):
                 If not given, the loss named `loss` will be used for optimization.
             updated_modules: str or List[str] = None
                 This argument allows you to update only a part of parameters of the built-in model pointer.
-                `updated_modules` indicate the names of your target modules (first-level module in the nested module
-                tree) in the built-in model pointer.
+                `updated_modules` indicate the names of your target modules in the built-in model pointer. The names of
+                nested modules are given by dots, such as 'encoder.prenet'.
                 Its value can be either a string (only one target module) or a list (multiple target modules).
                 If not given, the entire model will be updated.
             step_per_update: int = 1
@@ -115,22 +117,27 @@ class OptimScheduler(ABC):
                 if isinstance(updated_modules, List)
                 else [updated_modules]
             )
-            _updated_modules = [
-                self.model.__getattr__(module).parameters()
-                for module in self.updated_modules
-            ]
-            params = itertools.chain(*_updated_modules)
+            # the modules are registered in the original model instead of its DDP wrapper
+            _model = self.model.module if self.distributed else self.model
+            # nested modules and tied parameters may be visited more than once
+            self.params = list(
+                dict.fromkeys(
+                    param
+                    for module in self.updated_modules
+                    for param in _model.get_submodule(module).parameters()
+                )
+            )
         # all parameters of the model are returned
         else:
             self.updated_modules = None
-            params = self.model.parameters()
+            self.params = list(self.model.parameters())
 
         # initialize the optimizer part
         optim_class = import_class("torch.optim." + optim_type)
-        self.optimizer = optim_class(params=params, **optim_conf)
+        self.optimizer = optim_class(params=self.params, **optim_conf)
 
         # Initialize the gradient scaler for AMP training
-        self.scaler = GradScaler() if use_amp else None
+        self.scaler = GradScaler("cuda") if use_amp and amp_dtype == "fp16" else None
 
         # initialize the customized part of the scheduler
         self.sche_init(**sche_conf)
@@ -149,121 +156,65 @@ class OptimScheduler(ABC):
         """
         raise NotImplementedError
 
-    def step(
-        self,
-        losses: Dict[str, torch.Tensor],
-        time_func,
-        optim_name: str,
-        step_num: int,
-        epoch_num: int,
-        logger=None,
-    ):
-        """This function optimizes the target parameters of the built-in model pointer
-        with the input training losses.
+    @property
+    def loss_name(self) -> str:
+        """The name of the loss used to calculate the gradients for this
+        OptimScheduler."""
+        return "loss" if self.optim_loss is None else self.optim_loss
+
+    def get_real_step(self, step_num: int) -> int:
+        """Get the number of the real step based on `accum_grad`."""
+        return (step_num - 1) // self.accum_grad + 1
+
+    def is_active(self, step_num: int) -> bool:
+        """Whether the real step number of a training step meets the updating interval
+        `step_per_update`."""
+        return self.get_real_step(step_num) % self.step_per_update == 0
+
+    def update(self, step_num: int, epoch_num: int, logger=None):
+        """This function updates the learning rate and optimizes the target parameters
+        by their gradients.
 
         Args:
-            losses: Dict[str, torch.Tensor]
-                The training loss Dict received from the `criterion_forward()` of the bulit-in model pointer.
-            time_func:
-                The context function used to record the consumed time during gradient back-propagation and parameter
-                optimization.
-            optim_name: str
-                The name of the OptimScheduler object. This argument is used to identify the recorded consumed time
-                information.
             step_num: int
                 The number of the current training step.
                 This argument is used to update the learning rate for the current step by `self.update_lr()`.
+            epoch_num: int
+                The number of the current training epoch.
             logger:
                 Lazily passed logger object. Used to record logging information during optimization.
         """
-        # --- 0. Initial Preparation Part --- #
-        # get the real step number based on accum_grad
-        real_step = (step_num - 1) // self.accum_grad + 1
+        # update the learning rate for the current step (scaled by the finetuning factor)
+        real_step = self.get_real_step(step_num)
+        curr_lr = self.update_lr(real_step=real_step, epoch_num=epoch_num)
+        for param_group in self.optimizer.param_groups:
+            param_group["lr"] = self.ft_factor * curr_lr
 
-        # context function used when doing the loss backward for efficient gradient accumulation in the DDP mode
-        backward_context = (
-            self.model.no_sync
-            if self.distributed and step_num % self.accum_grad != 0
-            else nullcontext
+        # update the model parameters only if the accumulation interval is met
+        if step_num % self.accum_grad != 0:
+            return
+
+        # unscale the gradients in advance to enable gradient clipping in the amp setting
+        # refer: https://pytorch.org/docs/1.10/notes/amp_examples.html#working-with-unscaled-gradients
+        if self.scaler is not None:
+            self.scaler.unscale_(self.optimizer)
+
+        # apply the gradient clipping right before updating the target parameters
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            self.params, max_norm=self.grad_clip, norm_type=self.grad_norm_type
         )
 
-        # --- 1. Loss Backward Part --- #
-        with time_func(["loss_backward_time", optim_name]):
-            # back-propagate the loss only when the real step number meets the updating interval
-            if real_step % self.step_per_update == 0:
-                # pick up the target training loss
-                if self.optim_loss is None:
-                    assert "loss" in losses.keys(), (
-                        "In this toolkit when optim_loss is set to None, the optimizer will automatically optimize "
-                        "the input loss named 'loss'. Therefore, please name one training loss in the returned Dict "
-                        "of your criterion_forward() implementation as 'loss'."
-                    )
-                    loss = losses["loss"]
-                else:
-                    loss = losses[self.optim_loss]
-
-                with backward_context():
-                    # average the loss for accumulation
-                    loss /= self.accum_grad
-                    if not torch.isfinite(loss):
-                        if logger is not None:
-                            logger.info(
-                                f"The loss in the no.{real_step} real step is not finite. "
-                                "Skip back-propagation for this step."
-                            )
-                        if self.scaler is not None:
-                            self.scaler.update()
-                        self.optimizer.zero_grad()
-                        return
-                    # backward the loss in either the amp mode or the normal mode
-                    (
-                        self.scaler.scale(loss).backward()
-                        if self.scaler is not None
-                        else loss.backward()
-                    )
-
-        # --- 2. Model Optimization Part --- #
-        with time_func(["optim_time", optim_name]):
-            # do optimization only when the real step number meets the updating interval
-            if real_step % self.step_per_update == 0:
-                # update the learning rate for the current step (scaled by the finetuning factor)
-                curr_lr = self.update_lr(real_step=real_step, epoch_num=epoch_num)
-                for param_group in self.optimizer.param_groups:
-                    param_group["lr"] = self.ft_factor * curr_lr
-
-                # update the model parameters if the accumulation interval is met
-                if step_num % self.accum_grad == 0:
-                    # unscale the gradients in advance to enable gradient clipping in the amp setting
-                    # refer: https://pytorch.org/docs/1.10/notes/amp_examples.html#working-with-unscaled-gradients
-                    if self.scaler is not None:
-                        self.scaler.unscale_(self.optimizer)
-
-                    # apply the gradient clipping right before updating the target parameters
-                    grad_norm = torch.nn.utils.clip_grad_norm_(
-                        self.model.parameters(),
-                        max_norm=self.grad_clip,
-                        norm_type=self.grad_norm_type,
-                    )
-
-                    # optimize the target parameters only when the values of gradients are finite
-                    if not torch.isfinite(grad_norm):
-                        if logger is not None:
-                            logger.info(
-                                f"The grad_norm in the no.{real_step} real step is infinite! "
-                                "So, the parameters are not updated in this step."
-                            )
-                        if self.scaler is not None:
-                            # skip optimizer.step() but still update the scaler to reduce the scale
-                            self.scaler.update()
-                    else:
-                        if self.scaler is not None:
-                            self.scaler.step(self.optimizer)
-                            self.scaler.update()
-                        else:
-                            self.optimizer.step()
-
-                    # Turn the gradients of the target parameters of this optimizer to zero right after optimization
-                    self.optimizer.zero_grad()
+        # optimize the target parameters only when the values of gradients are finite
+        if not torch.isfinite(grad_norm):
+            if logger is not None:
+                logger.info(
+                    f"The grad_norm in the no.{real_step} real step is infinite! "
+                    "So, the parameters are not updated in this step."
+                )
+        elif self.scaler is not None:
+            self.scaler.step(self.optimizer)
+        else:
+            self.optimizer.step()
 
     @abstractmethod
     def update_lr(self, real_step: int, epoch_num: int) -> float:
@@ -296,7 +247,7 @@ class OptimScheduler(ABC):
 
         Returns: Dict
             The status Dict containing the current status of the built-in `torch.optim.Optimizer` and the built-in
-            `torch.cuda.amp.GradScaler` (if had).
+            `torch.amp.GradScaler` (if had).
         """
         return dict(
             optimizer=self.optimizer.state_dict(),
@@ -313,8 +264,8 @@ class OptimScheduler(ABC):
         """
         # load the optimizer
         self.optimizer.load_state_dict(state_dict["optimizer"])
-        # load the gradient scaler
-        if state_dict["scaler"] is not None:
+        # load the gradient scaler, the training may be resumed with another precision
+        if self.scaler is not None and state_dict["scaler"] is not None:
             self.scaler.load_state_dict(state_dict["scaler"])
 
     def __repr__(self):
@@ -347,3 +298,129 @@ class OptimScheduler(ABC):
             The specific part of the description string of the OptimScheduler object.
         """
         return ""
+
+
+def step_optim_sches(
+    optim_sches: Dict[str, OptimScheduler],
+    losses: Dict[str, torch.Tensor],
+    time_func: Callable,
+    step_num: int,
+    epoch_num: int,
+    logger=None,
+) -> bool:
+    """This function optimizes the model by all of its OptimSchedulers in a training
+    step.
+
+    The losses of all the OptimSchedulers are back-propagated before any parameter is updated, so they can share the
+    same computational graph. If multiple losses are optimized, the parameters of each OptimScheduler only receive the
+    gradients of its own loss.
+
+    Args:
+        optim_sches: Dict[str, OptimScheduler]
+            All the OptimSchedulers of the model. They share the same model, scaler, and accum_grad.
+        losses: Dict[str, torch.Tensor]
+            The training loss Dict received from the `criterion_forward()` of the model.
+        time_func: Callable
+            The context function used to record the consumed time during gradient back-propagation and parameter
+            optimization.
+        step_num: int
+            The number of the current training step.
+        epoch_num: int
+            The number of the current training epoch.
+        logger:
+            Lazily passed logger object. Used to record logging information during optimization.
+
+    Returns: bool
+        Whether the step is done. False means that the step is skipped because of non-finite losses.
+    """
+    main_sche = next(iter(optim_sches.values()))
+    model, scaler = main_sche.model, main_sche.scaler
+    is_accum_step = step_num % main_sche.accum_grad != 0
+
+    # --- 0. Loss Preparation Part --- #
+    # collect the parameters optimized by each loss in the current step
+    loss2params = dict()
+    for optim_sche in optim_sches.values():
+        assert optim_sche.loss_name in losses.keys(), (
+            f"The loss '{optim_sche.loss_name}' cannot be found in the losses {list(losses.keys())} returned by "
+            "criterion_forward() of your model! Please specify 'optim_loss' of your OptimScheduler by one of them."
+        )
+        params = loss2params.setdefault(optim_sche.loss_name, [])
+        if optim_sche.is_active(step_num):
+            params.extend(p for p in optim_sche.params if p.requires_grad)
+
+    # there is nothing to do if no OptimScheduler meets its updating interval
+    remaining_losses = [name for name, params in loss2params.items() if len(params) > 0]
+    if len(remaining_losses) == 0:
+        # the consumed time of each step is still recorded for the training reports
+        for name in optim_sches.keys():
+            with time_func(["loss_backward_time", name]):
+                pass
+            with time_func(["optim_time", name]):
+                pass
+        return True
+
+    # all the processes must make the same decision, otherwise DDP will wait for the skipped ones forever
+    is_finite = torch.stack(
+        [torch.isfinite(losses[name].detach()).all() for name in loss2params.keys()]
+    ).all()
+    if main_sche.distributed:
+        is_finite = is_finite.int()
+        torch.distributed.all_reduce(is_finite, op=torch.distributed.ReduceOp.MIN)
+    if not is_finite:
+        model.zero_grad()
+        return False
+
+    # DDP requires each parameter to receive its gradient exactly once in each step, so all the parameters that are not
+    # optimized by the other losses are attached to the last one. The zero weights keep its gradients unchanged.
+    if main_sche.distributed and len(loss2params) > 1:
+        last_loss = remaining_losses[-1]
+        other_params = {
+            param for name in remaining_losses[:-1] for param in loss2params[name]
+        }
+        loss2params[last_loss] = [
+            param
+            for param in model.parameters()
+            if param.requires_grad and param not in other_params
+        ]
+        other_losses = [losses[name] for name in loss2params if name != last_loss]
+        losses = {**losses, last_loss: losses[last_loss] + 0 * sum(other_losses)}
+
+    # --- 1. Loss Backward Part --- #
+    for name, optim_sche in optim_sches.items():
+        with time_func(["loss_backward_time", name]):
+            # the loss shared by multiple OptimSchedulers is only back-propagated once
+            if (
+                optim_sche.is_active(step_num)
+                and optim_sche.loss_name in remaining_losses
+            ):
+                remaining_losses.remove(optim_sche.loss_name)
+                # average the loss for accumulation
+                loss = losses[optim_sche.loss_name] / optim_sche.accum_grad
+                # gradients are not synchronized among the processes until the accumulation is finished
+                with (
+                    model.no_sync()
+                    if optim_sche.distributed and is_accum_step
+                    else nullcontext()
+                ):
+                    (loss if scaler is None else scaler.scale(loss)).backward(
+                        retain_graph=len(remaining_losses) > 0,
+                        inputs=(
+                            loss2params[optim_sche.loss_name]
+                            if len(loss2params) > 1
+                            else None
+                        ),
+                    )
+
+    # --- 2. Model Optimization Part --- #
+    for name, optim_sche in optim_sches.items():
+        with time_func(["optim_time", name]):
+            if optim_sche.is_active(step_num):
+                optim_sche.update(step_num=step_num, epoch_num=epoch_num, logger=logger)
+
+    if not is_accum_step:
+        if scaler is not None:
+            scaler.update()
+        # the gradients of the parameters that are not optimized in the current step are also dropped
+        model.zero_grad()
+    return True
