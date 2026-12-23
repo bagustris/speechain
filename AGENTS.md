@@ -4,6 +4,14 @@
 
 This document tracks AI agents and assistants used in the development of the Speechain project.
 
+## Project Instructions
+
+The commands, architecture, and code style of this repository are described in [CLAUDE.md](CLAUDE.md). They apply to all the agents:
+- Format and check the code by `black speechain/` and `ruff check --select I speechain/` before every commit
+- Run `python -m pytest tests/ -v` with `SPEECHAIN_ROOT` set to the repository root
+- Never load a checkpoint without `weights_only=True` unless the user gives `--trust_checkpoint`
+- The files in `recipes/` and `data/` are ignored by git, so new recipes must be added by `git add -f`
+
 ## Active Agents
 
 ### GitHub Copilot

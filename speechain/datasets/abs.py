@@ -246,9 +246,9 @@ class Dataset(torch.utils.data.Dataset, ABC):
                 sorted_data = sorted_data[-selection_num:]
             # Random selection
             elif selection_mode == "random":
-                sorted_data = sorted_data[
-                    np.random.randint(0, len(sorted_data), selection_num)
-                ]
+                sorted_data = np.random.choice(
+                    sorted_data, size=selection_num, replace=False
+                )
 
         # Metadata-based selection strategies
         else:
@@ -267,7 +267,7 @@ class Dataset(torch.utils.data.Dataset, ABC):
                 meta_sorted_value = meta_info[:, 1]
 
             # Only retain data instances present in both datasets
-            retain_flags = np.in1d(meta_sorted_data, sorted_data)
+            retain_flags = np.isin(meta_sorted_data, sorted_data)
             meta_sorted_data, meta_sorted_value = (
                 meta_sorted_data[retain_flags],
                 meta_sorted_value[retain_flags],

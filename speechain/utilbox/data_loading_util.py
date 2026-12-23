@@ -308,7 +308,8 @@ def load_model_state_dict(
     map_location: Any = None,
     trust_checkpoint: bool = False,
 ) -> Dict[str, torch.Tensor]:
-    """Load the parameters of a model from a checkpoint file on the disk.
+    """Load the parameters of a model or the status of an experiment from a checkpoint
+    file on the disk.
 
     The checkpoints dumped by `speechain.monitor.Monitor` only contain the `state_dict()` of a Model
     object, so they can be loaded in the safe mode of `torch.load()` (`weights_only=True`) where no
@@ -328,10 +329,14 @@ def load_model_state_dict(
         Dict[str, torch.Tensor]: The parameters of the model recorded in the given checkpoint.
 
     Raises:
+        OSError: If the checkpoint file doesn't exist or cannot be read.
         RuntimeError: If the checkpoint cannot be loaded safely and `trust_checkpoint` is False.
     """
     try:
         return torch.load(model_path, map_location=map_location, weights_only=True)
+    # a missing or unreadable file has nothing to do with the format of the checkpoint
+    except OSError:
+        raise
     except Exception as safe_load_error:
         if not trust_checkpoint:
             raise RuntimeError(
@@ -339,7 +344,7 @@ def load_model_state_dict(
                 f"It may be a checkpoint in an old format that contains pickled Python objects. "
                 f"Loading such a file executes the code inside it, so please make sure that you trust "
                 f"where it comes from and then enable the trust_checkpoint option "
-                f"(e.g., --trust_checkpoint for speechain/inference.py)."
+                f"(e.g., --trust_checkpoint for speechain/inference.py and speechain/runner.py)."
             ) from safe_load_error
 
         warnings.warn(

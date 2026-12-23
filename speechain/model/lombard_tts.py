@@ -136,9 +136,15 @@ class LombardFastSpeech2(FastSpeech2):
             )
             exp_path = parse_path_args(self.asr_exp_path)
             exp_cfg = load_exp_cfg(exp_path)
-            asr = build_model_from_exp(exp_cfg, exp_path, device)
+            asr = build_model_from_exp(
+                exp_cfg, exp_path, device, trust_checkpoint=self.trust_checkpoint
+            )
             load_checkpoint(
-                asr, exp_path, self.asr_test_model, device, trust_checkpoint=True
+                asr,
+                exp_path,
+                self.asr_test_model,
+                device,
+                trust_checkpoint=self.trust_checkpoint,
             )
             self._asr_holder[0] = asr
         asr = self._asr_holder[0]

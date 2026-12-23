@@ -17,6 +17,8 @@ def en_text_process(input_text: str, txt_format: str) -> str:
         no-punc:
             Letter: lowercase
             Punctuation: single quotes
+        raw:
+            Neither letters nor punctuation marks are changed. Only redundant blanks are removed.
 
     Args:
         input_text: str
@@ -31,6 +33,10 @@ def en_text_process(input_text: str, txt_format: str) -> str:
 
     def is_punc(input_char: str):
         return not (input_char.isalpha() or input_char == " ")
+
+    # the natural format doesn't need any conversion
+    if txt_format == "raw":
+        return " ".join(input_text.split())
 
     # 1st stage: turn capital letters into their lower cases
     input_text = input_text.lower()

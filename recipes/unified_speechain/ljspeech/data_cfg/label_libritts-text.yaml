@@ -1,0 +1,13 @@
+# The sentences selected from LibriTTS by speechain/datasets/pyscripts/text_selector.py
+data_root: data/ljspeech/data/speech_chain
+
+test:
+  libritts_text:
+    type: abs.Iterator
+    conf:
+      dataset_type: unit_text.UnitTextDataset
+      dataset_conf:
+        main_data:
+          text: !ref <data_root>/libritts_text/idx2raw_text
+      shuffle: False
+      batch_size: 128

@@ -1077,7 +1077,10 @@ class FastSpeech2(Model):
             criterion_results = self.criterion_forward(**infer_results)
             outputs.update(
                 {
-                    cri_name: dict(format="txt", content=to_cpu(tensor_result))
+                    cri_name: dict(
+                        format="txt",
+                        content=self.batch_metric_to_list(tensor_result, len(text)),
+                    )
                     for cri_name, tensor_result in criterion_results.items()
                 }
             )

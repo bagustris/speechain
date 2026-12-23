@@ -38,7 +38,9 @@ def get_padding(kernel_size, dilation=1):
 class ResBlock1(nn.Module):
     """Residual Block Type 1 for HiFi-GAN."""
 
-    def __init__(self, channels, kernel_size=3, dilation=(1, 3, 5)):
+    def __init__(
+        self, channels, kernel_size=3, dilation=(1, 3, 5), padding_mode="reflect"
+    ):
         super().__init__()
         self.convs1 = nn.ModuleList(
             [
@@ -50,7 +52,7 @@ class ResBlock1(nn.Module):
                         1,
                         dilation=dilation[i],
                         padding=get_padding(kernel_size, dilation[i]),
-                        padding_mode="reflect",
+                        padding_mode=padding_mode,
                     )
                 )
                 for i in range(len(dilation))
@@ -67,7 +69,7 @@ class ResBlock1(nn.Module):
                         1,
                         dilation=1,
                         padding=get_padding(kernel_size, 1),
-                        padding_mode="reflect",
+                        padding_mode=padding_mode,
                     )
                 )
                 for _ in range(len(dilation))
@@ -93,7 +95,9 @@ class ResBlock1(nn.Module):
 class ResBlock2(nn.Module):
     """Residual Block Type 2 for HiFi-GAN."""
 
-    def __init__(self, channels, kernel_size=3, dilation=(1, 3)):
+    def __init__(
+        self, channels, kernel_size=3, dilation=(1, 3), padding_mode="reflect"
+    ):
         super().__init__()
         self.convs = nn.ModuleList(
             [
@@ -105,7 +109,7 @@ class ResBlock2(nn.Module):
                         1,
                         dilation=dilation[i],
                         padding=get_padding(kernel_size, dilation[i]),
-                        padding_mode="reflect",
+                        padding_mode=padding_mode,
                     )
                 )
                 for i in range(len(dilation))
@@ -140,6 +144,8 @@ class HiFiGAN(nn.Module):
         upsample_kernel_sizes: Kernel sizes for upsampling layers
         upsample_initial_channel: Initial number of channels after first conv
         upsample_factors: Upsampling factors for each layer
+        padding_mode: How the convolution layers pad their inputs ("reflect" for SpeechBrain's pretrained weights,
+            "zeros" for the ones of the original HiFi-GAN implementation)
     """
 
     def __init__(
@@ -152,6 +158,7 @@ class HiFiGAN(nn.Module):
         upsample_kernel_sizes=[16, 16, 4, 4],
         upsample_initial_channel=512,
         upsample_factors=[8, 8, 2, 2],
+        padding_mode="reflect",
     ):
         super().__init__()
 
@@ -176,7 +183,7 @@ class HiFiGAN(nn.Module):
                 7,
                 1,
                 padding=3,
-                padding_mode="reflect",
+                padding_mode=padding_mode,
             )
         )
 
@@ -205,11 +212,11 @@ class HiFiGAN(nn.Module):
             for j, (k, d) in enumerate(
                 zip(resblock_kernel_sizes, resblock_dilation_sizes)
             ):
-                self.resblocks.append(resblock(ch, k, d))
+                self.resblocks.append(resblock(ch, k, d, padding_mode))
 
         # Final convolution - named 'conv_post' to match SpeechBrain
         self.conv_post = weight_norm(
-            nn.Conv1d(ch, out_channels, 7, 1, padding=3, padding_mode="reflect")
+            nn.Conv1d(ch, out_channels, 7, 1, padding=3, padding_mode=padding_mode)
         )
 
     def forward(self, x):

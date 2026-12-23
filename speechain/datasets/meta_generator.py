@@ -134,4 +134,5 @@ class SpeechTextMetaGenerator(ABC):
                         else list(meta_content.items())
                     ),
                     fmt="%s",
+                    encoding="utf-8",
                 )

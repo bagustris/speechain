@@ -21,6 +21,7 @@ For model forward calculation, the text data is better to be in the form of vect
         /char.py        # Tokenizer implementation of the character tokenizer.
         /sp.py          # Tokenizer implementation of the subword tokenizer by SentencePiece package.
         /g2p.py         # Tokenizer implementation of the phoneme tokenizer by G2P package.
+        /speech_chain.py    # Tokenizer implementation that extends the vocabulary of an LLM by phonemes and speech units.
 ```
 
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/speechain/tokenizer#table-of-contents)

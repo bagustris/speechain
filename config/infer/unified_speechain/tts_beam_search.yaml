@@ -1,0 +1,11 @@
+##############################################################################
+# Speech chain inference configuration: TTS by beam search
+# Usage: bash recipes/run.sh --task unified_speechain --dataset ljspeech --exp_cfg {your-exp_cfg} --train false \
+#          --infer_cfg config/infer/unified_speechain/tts_beam_search.yaml
+# For the details of all available arguments, please refer to inference() in speechain/model/speech_chain_lm.py and
+# generate_candidates() in speechain/infer_func/causal_lm_decoding.py
+# ############################################################################
+
+task: tts
+tts:
+  beam_size: 5

@@ -103,8 +103,9 @@ class ErrorRate(Criterion):
 
         cer, wer = [], []
         for i in range(len(cer_dist)):
-            cer.append(cer_dist[i] / cer_len[i])
-            wer.append(wer_dist[i] / wer_len[i])
+            # the reference may be empty after text normalization
+            cer.append(cer_dist[i] / max(cer_len[i], 1))
+            wer.append(wer_dist[i] / max(wer_len[i], 1))
         if do_aver:
             cer = sum(cer) / len(cer)
             wer = sum(wer) / len(wer)

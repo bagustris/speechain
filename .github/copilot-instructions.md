@@ -135,7 +135,7 @@ All workflows trigger on `push` and `pull_request` events.
 ## Configuration Files
 
 - **Package Definition:** `setup.py`
-- **Conda Environment:** `environment.yaml` (Python 3.8) --> obsolete
+- **Conda Environment:** `environment.yaml` (Python 3.12)
 - **(UV) Pip Requirements:** `requirements.txt`
 - **Documentation:** `mkdocs.yml`
 - **Git Ignore:** `.gitignore` (includes data/, recipes/, config/, site/)

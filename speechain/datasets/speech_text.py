@@ -13,10 +13,9 @@ from typing import Any, Dict, List
 import numpy as np
 import torch
 import torchaudio
-from g2p_en import G2p
 
 from speechain.datasets.abs import Dataset
-from speechain.tokenizer.g2p import abnormal_phns
+from speechain.tokenizer.g2p import build_g2p, text2phn
 from speechain.utilbox.audio_util import get_cached_resampler
 from speechain.utilbox.data_loading_util import load_idx2data_file, read_data_by_path
 from speechain.utilbox.feat_util import convert_wav_to_pitch
@@ -81,7 +80,7 @@ class SpeechTextDataset(Dataset):
 
         # phoneme extraction
         if use_g2p:
-            self.g2p = G2p()
+            self.g2p = build_g2p()
 
         if use_speed_perturb:
             self.perturb_range = perturb_range
@@ -342,12 +341,7 @@ class SpeechTextDataset(Dataset):
                 ]
             # process the raw string by G2P if specified
             elif hasattr(self, "g2p"):
-                phn_list = self.g2p(main_data["text"])
-                main_data["text"] = [
-                    phn if phn != " " else "<space>"
-                    for phn in phn_list
-                    if phn not in abnormal_phns
-                ]
+                main_data["text"] = text2phn(main_data["text"], self.g2p)
 
         # --- 3. Phoneme Duration Extraction --- #
         if "duration" in main_data.keys():

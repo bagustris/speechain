@@ -67,6 +67,7 @@ optim_sches:
     /optim_sche
         /abs.py     # Abstract class of OptimScheduler. Base of all OptimScheduler implementations.
         /noam.py    # OptimScheduler implementation of the Noam scheduler. Mainly used for Transformer training.
+        /cosine.py  # Linear warm-up followed by cosine decay. Mainly used to fine-tune pretrained language models.
 ```
 
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#table-of-contents)
@@ -74,7 +75,7 @@ optim_sches:
 ## API Document
 _Non-overridable backbone functions:_  
    1. [speechain_optim_sche.abs.OptimScheduler.\_\_init__](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechain_optim_scheabsoptimscheduler__init__self-optim_type-optim_conf-model-distributed-optim_loss-updated_modules-step_per_update-use_amp-accum_grad-ft_factor-grad_clip-grad_norm_type-sche_conf)  
-   2. [speechain.optim_sche.abs.OptimScheduler.step](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechain_optim_scheabsoptimschedulersteplosses-time_func-optim_name-step_num)  
+   2. [speechain.optim_sche.abs.step_optim_sches](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechainoptim_scheabsstep_optim_schesoptim_sches-losses-time_func-step_num-epoch_num-logger)  
    3. [speechain.optim_sche.abs.OptimScheduler.get_lr](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechain_optim_scheabsoptimschedulerget_lrself)  
    4. [speechain.optim_sche.abs.OptimScheduler.state_dict](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechain_optim_scheabsoptimschedulerstate_dictself)  
    5. [speechain.optim_sche.abs.OptimScheduler.load_state_dict](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#speechain_optim_scheabsoptimschedulerload_state_dictself-state_dict)  
@@ -102,7 +103,9 @@ _Overridable interface functions:_
        If True, gradient accumulation will be done asynchronously in the DDP mode to speed up training.  
      * _**use_amp:**_ bool = True  
        Whether the Automatic Mixed Precision (AMP) technique is used during back-propagation.  
-       If True, a built-in `torch.cuda.amp.GradScaler` will be initialized to calculate the gradients and optimize the parameters.  
+       If True, a built-in `torch.amp.GradScaler` will be initialized to calculate the gradients and optimize the parameters if `amp_dtype` is 'fp16'.  
+     * _**amp_dtype:**_ str = 'fp16'  
+       The precision of AMP ('fp16' or 'bf16'). The gradients don't need to be scaled for 'bf16'.  
      * _**accum_grad:**_ int = 1  
        The number of steps to accumulate gradients before optimization. 
        The larger this argument is, the larger your virtual batches will be.  
@@ -120,7 +123,7 @@ _Overridable interface functions:_
      If not given, the loss named `loss` will be used for optimization.  
    * _**updated_modules:**_ str or List[str]  
      This argument allows you to update only a part of parameters of the built-in model pointer. 
-     `updated_modules` indicate the names of your target modules (first-level module in the nested module tree) in the built-in model pointer.  
+     `updated_modules` indicate the names of your target modules in the built-in model pointer. The names of nested modules are given by dots, such as `encoder.prenet`.  
      Its value can be either a string (only one target module) or a list (multiple target modules).  
      If not given, the entire model will be updated.  
    * _**step_per_update:**_ int = 1  
@@ -132,20 +135,26 @@ _Overridable interface functions:_
 
 👆[Back to the API list](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#api-document)
 
-### speechain_optim_sche.abs.OptimScheduler.step(losses, time_func, optim_name, step_num)
+### speechain.optim_sche.abs.step_optim_sches(optim_sches, losses, time_func, step_num, epoch_num, logger)
 * **Description:**  
-    This function optimizes the target parameters of the built-in model pointer with the input training losses.
+    This function optimizes the model by all of its _OptimScheduler_ objects in a training step. 
+    All the losses are back-propagated before any parameter is updated, so they can share the same computational graph. 
+    If there are multiple losses, the parameters of each _OptimScheduler_ only receive the gradients of its own loss.
 * **Arguments:**
+    * _**optim_sches:**_ Dict[str, OptimScheduler]  
+      All the _OptimScheduler_ objects of the model. They share the same model, gradient scaler, and `accum_grad`.
     * _**losses:**_ Dict[str, torch.Tensor]  
-      The training loss Dict received from the `criterion_forward()` of the bulit-in model pointer.
-    * _**time_func:**_  
+      The training loss Dict received from the `criterion_forward()` of the model.
+    * _**time_func:**_ Callable  
       The context function used to record the consumed time during gradient back-propagation and parameter optimization.
-    * _**optim_name:**_ str  
-      The name of the _OptimScheduler_ object. 
-      This argument is used to identify the recorded consumed time information.
     * _**step_num:**_ int  
       The number of the current training step. 
-      This argument is used to update the learning rate for the current step by `self.update_lr()`.
+    * _**epoch_num:**_ int  
+      The number of the current training epoch. 
+    * _**logger:**_  
+      The logger used to record the information during optimization.
+* **Return:** bool  
+    Whether the step is done. If the loss of any GPU process is not finite, the step is skipped in all the processes and False is returned.
 
 👆[Back to the API list](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#api-document)
 
@@ -161,7 +170,7 @@ _Overridable interface functions:_
 * **Description:**  
     This function returns the current status of the OptimScheduler object for checkpoint storage.
 * **Return:** Dict  
-  The status Dict containing the current status of the built-in `torch.optim.Optimizer` and the built-in `torch.cuda.amp.GradScaler` (if had).
+  The status Dict containing the current status of the built-in `torch.optim.Optimizer` and the built-in `torch.amp.GradScaler` (if had).
 
 👆[Back to the API list](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#api-document)
 
@@ -222,9 +231,9 @@ _Overridable interface functions:_
 👆[Back to the table of contents](https://github.com/bagustris/SpeeChain/tree/main/speechain/optim_sche#table-of-contents)
 
 ## How to Construct Multiple Optimizers on Multiple Losses
-The cooperation of multiple optimizers is handled by 3 arguments: _optim_losses_, _updated_modules_, and _step_per_update_.  
+The cooperation of multiple optimizers is handled by 3 arguments: _optim_loss_, _updated_modules_, and _step_per_update_.  
 
-1. _optim_losses_ means the training loss used to calculate the gradients for the optimizer.   
+1. _optim_loss_ means the training loss used to calculate the gradients for the optimizer.   
 
 2. _update_modules_ means the target module in your where that you would like the optimizer to update the parameters.  
 
@@ -241,7 +250,7 @@ optim_sches:
             optim_type: Adam
             optim_conf:
                 ...
-            optim_losses: encoder_loss
+            optim_loss: encoder_loss
             updated_modules: encoder
             step_per_update: 2
 
@@ -251,7 +260,7 @@ optim_sches:
             optim_type: Adam
             optim_conf:
                 ...
-            optim_losses: decoder_loss
+            optim_loss: decoder_loss
             updated_modules: decoder
 ```
 

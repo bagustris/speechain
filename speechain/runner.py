@@ -9,7 +9,7 @@ import os
 import random
 import sys
 import warnings
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Dict, List
 
 import numpy as np
@@ -18,12 +18,11 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 import yaml
 from packaging.version import parse as V
-from torch.cuda.amp import autocast
 
 from speechain.iterator.abs import Iterator
 from speechain.model.abs import Model
 from speechain.monitor import Monitor, TestMonitor, TrainValidMonitor
-from speechain.optim_sche.abs import OptimScheduler
+from speechain.optim_sche.abs import OptimScheduler, step_optim_sches
 from speechain.utilbox.data_loading_util import load_model_state_dict
 from speechain.utilbox.import_util import (
     get_idle_gpu,
@@ -174,12 +173,28 @@ class Runner(object):
             "Group 2: Gradient Calculation and Back-Propagation"
         )
         group.add_argument(
+            "--trust_checkpoint",
+            type=str2bool,
+            default=False,
+            help="Whether to load the checkpoints of this experiment in the unsafe mode of torch.load() if the safe "
+            "mode fails. The unsafe mode executes the pickled Python objects inside a checkpoint, so please only turn "
+            "it on for the legacy checkpoints whose source you trust. It cannot be given by `--config`. (default: False)",
+        )
+        group.add_argument(
             "--use_amp",
             type=str2bool,
             default=True,
             help="Whether activate AMP (Automatic Mixed Precision) during the back-propagation. "
             "If True, the GPU consumption of your model will be smaller so that you can include more data "
             "instances in a single batch. (default: True)",
+        )
+        group.add_argument(
+            "--amp_dtype",
+            type=str,
+            choices=["fp16", "bf16"],
+            default="fp16",
+            help="The precision used by AMP. 'bf16' has the same dynamic range as the full precision, so it needs no "
+            "gradient scaling and is recommended for LLM-based models if your GPU supports it. (default: fp16)",
         )
         group.add_argument(
             "--grad_clip",
@@ -641,8 +656,9 @@ class Runner(object):
             _reports_per_epoch = (
                 10 if args.report_per_steps == 0 else int(-args.report_per_steps)
             )
-            args.report_per_steps = (
-                min(flatten_dict_to_list(batch_nums)) // _reports_per_epoch
+            # there may be fewer steps than reports in a small dataset
+            args.report_per_steps = max(
+                1, min(flatten_dict_to_list(batch_nums)) // _reports_per_epoch
             )
         # check the absolute reporting interval during training and testing
         else:
@@ -681,11 +697,13 @@ class Runner(object):
         if "criterion_conf" not in model_cfg.keys():
             model_cfg["criterion_conf"] = None
 
+        # the pretrained models used by the model are loaded in the same way as its checkpoints
+        model_conf = dict(model_cfg.get("model_conf", None) or dict())
+        model_conf["trust_checkpoint"] = args.trust_checkpoint
+
         model_class = import_class("speechain.model." + model_cfg["model_type"])
         return model_class(
-            model_conf=(
-                model_cfg["model_conf"] if "model_conf" in model_cfg.keys() else dict()
-            ),
+            model_conf=model_conf,
             module_conf=model_cfg["module_conf"],
             criterion_conf=model_cfg["criterion_conf"],
             device=device,
@@ -732,6 +750,7 @@ class Runner(object):
                 model=model,
                 distributed=args.distributed,
                 use_amp=args.use_amp,
+                amp_dtype=args.amp_dtype,
                 accum_grad=args.accum_grad,
                 ft_factor=args.ft_factor,
                 grad_clip=args.grad_clip,
@@ -741,27 +760,25 @@ class Runner(object):
 
         # multi-optimizer scenario
         if len(optim_sches) > 1:
-            # adjust whether there are parameter overlapping among updated_modules of all the OptimSchedulers
-            is_all_para = [o.updated_modules is None for o in optim_sches.values()]
-            # updated_modules of all the OptimSchedulers cannot be None at the same time
-            if sum(is_all_para) == len(is_all_para):
-                raise RuntimeError
-            else:
-                # collect the updated_modules of all the OptimScheduler
-                para_list = [o.updated_modules for o in optim_sches.values()]
-                # adjust whether there are redundant keys
-                para_set = set(para_list)
-                # there is parameter overlapping if there are redundant keys
-                if len(para_set) != len(para_list):
-                    raise RuntimeError
+            # check whether there are parameters updated by more than one OptimScheduler
+            params = [p for o in optim_sches.values() for p in o.params]
+            if len(set(params)) != len(params):
+                raise RuntimeError(
+                    "Some parameters are updated by multiple OptimSchedulers! Please check their updated_modules: "
+                    f"{ {name: o.updated_modules for name, o in optim_sches.items()} }"
+                )
+            # the losses are back-propagated together, so their gradients must be scaled by the same scaler
+            scaler = next(iter(optim_sches.values())).scaler
+            for optim_sche in optim_sches.values():
+                optim_sche.scaler = scaler
 
         # resuming from an existing checkpoint
         if args.resume:
             try:
-                checkpoint = torch.load(
+                checkpoint = load_model_state_dict(
                     os.path.join(args.train_result_path, "checkpoint.pth"),
                     map_location=model.device,
-                    weights_only=False,
+                    trust_checkpoint=args.trust_checkpoint,
                 )
                 for name in optim_sches.keys():
                     optim_sches[name].load_state_dict(checkpoint["optim_sches"][name])
@@ -796,10 +813,10 @@ class Runner(object):
         # start the training from the existing checkpoint
         if args.resume:
             # load the existing checkpoint
-            checkpoint = torch.load(
+            checkpoint = load_model_state_dict(
                 os.path.join(args.train_result_path, "checkpoint.pth"),
                 map_location=model.device,
-                weights_only=False,
+                trust_checkpoint=args.trust_checkpoint,
             )
             # load the latest training epoch
             start_epoch = checkpoint["start_epoch"]
@@ -808,10 +825,10 @@ class Runner(object):
                 model.load_state_dict(checkpoint["latest_model"])
             else:
                 model.load_state_dict(
-                    torch.load(
+                    load_model_state_dict(
                         os.path.join(args.train_result_path, "models", "latest.pth"),
                         map_location=model.device,
-                        weights_only=False,
+                        trust_checkpoint=args.trust_checkpoint,
                     )
                 )
 
@@ -868,18 +885,18 @@ class Runner(object):
             return monitor.measure_time
 
     @classmethod
-    def is_empty_batch(cls, input_batch: Dict):
+    def is_empty_batch(cls, input_batch: Dict) -> bool:
+        """Whether all the data instances given by any of the dataloaders have been
+        skipped."""
         # Single-dataloader case
         if len(input_batch) == 0:
             return True
         # Multi-dataloader case
-        else:
-            for value in input_batch.values():
-                if isinstance(value, Dict):
-                    for sub_value in value.values():
-                        if len(sub_value) == 0:
-                            return True
-                    return False
+        return any(
+            len(value) == 0 or any(len(sub_value) == 0 for sub_value in value.values())
+            for value in input_batch.values()
+            if isinstance(value, Dict)
+        )
 
     @classmethod
     def train(
@@ -1020,6 +1037,7 @@ class Runner(object):
         else:
             visual_iterator = None
 
+        amp_dtype = torch.bfloat16 if args.amp_dtype == "bf16" else torch.float16
         # loop each epoch until the end
         for epoch in range(args.start_epoch, args.num_epochs + 1):
             # update the random seeds for the current epoch to keep in line with the dataloaders
@@ -1071,8 +1089,16 @@ class Runner(object):
                 train_metrics, optim_lr = None, None
                 # whether to skip the model forward part and model optimization part
                 if not args.dry_run:
+                    # DDP only synchronizes the gradients in the last step of gradient accumulation
+                    sync_context = (
+                        model.no_sync()
+                        if args.distributed and step_num % args.accum_grad != 0
+                        else nullcontext()
+                    )
                     # --- model forward part --- #
-                    with autocast(enabled=args.use_amp):
+                    with sync_context, torch.autocast(
+                        "cuda", dtype=amp_dtype, enabled=args.use_amp
+                    ):
                         with cls.measure_time(
                             None if monitor is None else monitor.train_monitor
                         )("model_forward_time"):
@@ -1097,40 +1123,28 @@ class Runner(object):
 
                     # whether to skip the model optimization part
                     if not args.no_optim:
-                        # skip optimization when any optimized loss is non-finite
-                        # respect each scheduler's optim_loss key (defaults to 'loss')
-                        if isinstance(losses, dict):
-                            loss_values = [
-                                losses.get(
-                                    sche.optim_loss
-                                    if sche.optim_loss is not None
-                                    else "loss"
-                                )
-                                for sche in optim_sches.values()
-                            ]
-                        else:
-                            loss_values = [None]
-                        if any(v is None or not torch.isfinite(v) for v in loss_values):
+                        # --- loss backward and optimization part --- #
+                        is_step_done = step_optim_sches(
+                            optim_sches=optim_sches,
+                            losses=losses,
+                            time_func=cls.measure_time(
+                                None if monitor is None else monitor.train_monitor
+                            ),
+                            step_num=step_num,
+                            epoch_num=epoch,
+                            logger=logger,
+                        )
+                        if not is_step_done:
                             if logger is not None:
                                 logger.warning(
-                                    f"Rank no.{args.rank} meets non-finite loss at step no.{step}! "
+                                    f"Non-finite loss is met at step no.{step}! "
                                     "The current training step will be skipped."
                                 )
                             continue
-                        # --- loss backward and optimization part --- #
-                        optim_lr = dict()
-                        for name, optim_sche in optim_sches.items():
-                            optim_sche.step(
-                                losses=losses,
-                                time_func=cls.measure_time(
-                                    None if monitor is None else monitor.train_monitor
-                                ),
-                                optim_name=name,
-                                step_num=step_num,
-                                epoch_num=epoch,
-                                logger=logger,
-                            )
-                            optim_lr[name] = optim_sche.get_lr()
+                        optim_lr = {
+                            name: optim_sche.get_lr()
+                            for name, optim_sche in optim_sches.items()
+                        }
 
                 # log the information of the current training step
                 if monitor is not None:
@@ -1487,9 +1501,9 @@ class Runner(object):
                 if args.resume:
                     # loading the existed checkpoint
                     try:
-                        test_checkpoint = torch.load(
+                        test_checkpoint = load_model_state_dict(
                             os.path.join(test_rank_path, "checkpoint.pth"),
-                            weights_only=False,
+                            trust_checkpoint=args.trust_checkpoint,
                         )
                         monitor.load_state_dict(test_checkpoint["monitor"])
                         start_step = test_checkpoint["start_step"]
@@ -1543,6 +1557,7 @@ class Runner(object):
                             test_results = model.evaluate(
                                 test_batch=test_batch, infer_conf=infer_cfg
                             )
+                            monitor.check_results(test_results, test_indices[i])
                         # skip the current step if encounter an error (any kind)
                         except Exception as e:
                             if args.ignore_test_exception:
@@ -1650,7 +1665,9 @@ class Runner(object):
             dtype=torch.int64,
             device=device,
         )
-        torch.distributed.all_gather_into_tensor(_iter_ascs, _iter_asc.cuda(device))
+        torch.distributed.all_gather_into_tensor(
+            _iter_ascs, _iter_asc.unsqueeze(0).cuda(device)
+        )
         return [_iter_asc for _iter_asc in _iter_ascs], _iter_asc_lens
 
     @classmethod
@@ -1935,7 +1952,7 @@ class Runner(object):
                     load_model_state_dict(
                         model_path,
                         map_location=model.device,
-                        trust_checkpoint=True,
+                        trust_checkpoint=args.trust_checkpoint,
                     )
                 )
 
@@ -2080,6 +2097,9 @@ class Runner(object):
         for i in sys.argv:
             if i.startswith("--"):
                 given_args.append(i.replace("-", ""))
+        # the unsafe mode of torch.load() can only be enabled in the command line because '--config' may be shared by
+        # others and 'exp_cfg.yaml' records the arguments of the previous job
+        given_args.append("trust_checkpoint")
 
         # check the train and test flags
         if "train" in given_args and "test" in given_args:
@@ -2143,6 +2163,12 @@ class Runner(object):
                     "infer_cfg should be either a string, a List, or a Dict, "
                     f"but got type(args.infer_cfg)={type(args.infer_cfg)}."
                 )
+
+        # the choices of the arguments given by the configuration are not checked by argparse
+        assert args.amp_dtype in [
+            "fp16",
+            "bf16",
+        ], f"amp_dtype must be either 'fp16' or 'bf16', but got {args.amp_dtype}!"
 
         # --- 3. Start the Experimental Pipeline --- #
         assert (args.train ^ args.test) is True, (

@@ -49,7 +49,7 @@ bash recipes/run.sh \
   --test true
 ```
 
-Tasks: `asr`, `tts`, `lm`, `offline_tts2asr`. Experiment configs live in `recipes/{task}/{dataset}/{subset}/exp_cfg/`.
+Tasks: `asr`, `tts`, `lm`, `offline_tts2asr`, `unified_speechain`. Experiment configs live in `recipes/{task}/{dataset}/{subset}/exp_cfg/`.
 
 Useful flags: `--resume true`, `--dry_run true`, `--accum_grad 4`, `--ft_factor 0.1`, `--test_model 10_valid_accuracy_average`.
 
@@ -75,6 +75,7 @@ python speechain/inference.py \
 ```
 
 - `--infer_cfg` accepts an inline Dict (`"beam_size:16,ctc_weight:0.3"`) or a YAML file; off-the-shelf configs live in `config/infer/asr/` (`greedy_decoding.yaml`, `beam_search.yaml`, `beam_search_lm.yaml`) and `config/infer/tts/` (`default.yaml`).
+- Speech chain models accept both `--audio` and `--text`; `--task s2s` recognizes the input speech and speaks it again.
 - Checkpoints are loaded with `torch.load(weights_only=True)` via `speechain/utilbox/data_loading_util.load_model_state_dict()`; pass `--trust_checkpoint` only for legacy checkpoints whose source you trust.
 - See `docs/inference.md` for the full argument reference.
 
@@ -102,12 +103,15 @@ Runner (speechain/runner.py)          ← main entry point
 - `ar_asr.py` — attention-based autoregressive ASR (Transformer/Conformer encoder + decoder)
 - `nar_tts.py` — non-autoregressive FastSpeech2 TTS
 - `lm.py` — language model (used for LM fusion in ASR)
+- `speech_chain_lm.py` — unified speech chain: one pretrained LLM for ASR (units → text) and TTS (text + phonemes → units); see `recipes/unified_speechain/README.md`
 
 **Module subdirectories:** `frontend/` (feature extraction), `encoder/`, `decoder/`, `prenet/`, `postnet/`, `vocoder/` (HiFi-GAN), `transformer/`, `conformer/`, `norm/`, `augment/`, `standalone/`
 
-**Tokenizers** (`speechain/tokenizer/`): character, SentencePiece/BPE, G2P phoneme.
+**Optimization** (`speechain/optim_sche/`): `step_optim_sches()` in `abs.py` back-propagates the losses of all the OptimSchedulers before any parameter is updated. AMP precision is given by `amp_dtype` (`fp16` or `bf16`).
 
-**Inference functions** (`speechain/infer_func/`): beam search for ASR, autoregressive decoding for TTS.
+**Tokenizers** (`speechain/tokenizer/`): character, SentencePiece/BPE, G2P phoneme, and the LLM vocabulary extended by phonemes and speech units (`speech_chain.py`).
+
+**Inference functions** (`speechain/infer_func/`): beam search for ASR, autoregressive decoding for TTS, candidate generation and scoring for causal LMs (`causal_lm_decoding.py`).
 
 **Standalone inference engine** (`speechain/inference.py`): builds a trained model from its experiment folder (bypassing the Runner/Iterator pipeline) and decodes user-provided audio (ASR) or raw text (TTS) one input at a time; handles device selection, on-the-fly resampling, and checkpoint loading itself.
 

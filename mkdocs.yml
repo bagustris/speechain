@@ -54,6 +54,7 @@ nav:
   - recipes.md
   - asr.md
   - tts.md
+  - unified_speechain.md
   - inference.md
   - criterion.md
   - dataset.md
