@@ -8,6 +8,11 @@ from speechain.module.vocoder.hifigan import HiFiGAN
 from speechain.utilbox.data_loading_util import load_model_state_dict
 from speechain.utilbox.hub_util import resolve_hub_file
 
+DEFAULT_VOCODER = (
+    "facebook/unit_hifigan_mhubert_vp_en_es_fr_it3_400k_layer11_km1000_lj_dur"
+    "@79e7ad43ce60bdc1b820156fbcfa253b27f35f60"
+)
+
 
 class UnitDurationPredictor(nn.Module):
     """The predictor of how many frames each unit lasts for.
@@ -95,7 +100,7 @@ class UnitHiFiGAN(HiFiGAN):
     @classmethod
     def from_pretrained(
         cls,
-        vocoder: str = "facebook/unit_hifigan_mhubert_vp_en_es_fr_it3_400k_layer11_km1000_lj_dur",
+        vocoder: str = DEFAULT_VOCODER,
         checkpoint: str = "model.pt",
         device: torch.device = None,
         trust_checkpoint: bool = False,

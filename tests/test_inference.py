@@ -1,5 +1,6 @@
 """Standalone inference with a tiny speech chain model saved in an experiment folder."""
 
+import shutil
 import sys
 
 import numpy as np
@@ -120,6 +121,10 @@ class TestResolveInferCfg:
         assert inference.resolve_infer_cfg(cfg, dict(), "asr") == dict(
             use_amp=False, **self.asr_cfg
         )
+        # both directions are needed by speech-to-speech
+        assert inference.resolve_infer_cfg(cfg, dict(), "s2s") == dict(
+            use_amp=False, task="s2s", asr=dict(beam_size=2), tts=dict(beam_size=3)
+        )
 
     def test_s2s_is_made_up_of_asr_and_tts(self):
         assert self.resolve("s2s", self.tts_cfg, self.asr_cfg) == dict(
@@ -145,3 +150,35 @@ class TestResolveTask:
     def test_unsupported_models(self):
         with pytest.raises(RuntimeError):
             inference.resolve_task(torch.nn.Identity(), "lm.LM", self.Args())
+
+
+class LegacyObject:
+    """An arbitrary Python object that is refused by the safe mode of torch.load()."""
+
+
+def test_experiments_cannot_enable_the_unsafe_mode(
+    exp_path, tiny_unit_vocoder, tmp_path
+):
+    """Only the user can do that by --trust_checkpoint."""
+    folder = tmp_path / "vocoder"
+    shutil.copytree(tiny_unit_vocoder, folder)
+    ckpt = torch.load(folder / "model.pt", weights_only=True)
+    torch.save(dict(ckpt, legacy=LegacyObject()), folder / "model.pt")
+
+    exp_cfg = yaml.safe_load((exp_path / "exp_cfg.yaml").read_text())
+    model_conf = exp_cfg["train_cfg"]["model"]["model_conf"]
+    model_conf["trust_checkpoint"] = True
+    model_conf["customize_conf"]["vocoder_conf"] = dict(
+        vocoder=str(folder), trust_checkpoint=True
+    )
+
+    def get_vocoder(**kwargs):
+        model = inference.build_model_from_exp(
+            exp_cfg, str(exp_path), torch.device("cpu"), **kwargs
+        )
+        return model.get_speech_tool("vocoder")
+
+    with pytest.raises(RuntimeError, match="safe mode"):
+        get_vocoder()
+    with pytest.warns(UserWarning):
+        get_vocoder(trust_checkpoint=True)

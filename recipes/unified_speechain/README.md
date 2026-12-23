@@ -144,7 +144,7 @@ With `qwen3-0.6b_chain`, the WER of ASR on the validation set is reduced from 7.
 | `50+50-qwen2.5-0.5b_chain` | 50% + 50% labeled by the model | - |
 | `100+libritts-text-qwen2.5-0.5b_chain` | 100% + 30000 sentences of LibriTTS | - |
 
-The backbone can be replaced by changing `backbone`. Larger ones may need a smaller `batch_len` and a larger `accum_grad`, as in `qwen3-0.6b_chain`. `backbone_conf` in `customize_conf` changes its structure, e.g., `num_hidden_layers: 12` only uses the bottom 12 layers.
+The backbone can be replaced by changing `backbone`. The commit hash behind `@` fixes the version of the model on HuggingFace Hub, so please replace or remove it together with the name. Larger ones may need a smaller `batch_len` and a larger `accum_grad`, as in `qwen3-0.6b_chain`. `backbone_conf` in `customize_conf` changes its structure, e.g., `num_hidden_layers: 12` only uses the bottom 12 layers.
 
 👆[Back to the table of contents](#table-of-contents)
 

@@ -699,9 +699,7 @@ class Runner(object):
 
         # the pretrained models used by the model are loaded in the same way as its checkpoints
         model_conf = dict(model_cfg.get("model_conf", None) or dict())
-        model_conf["trust_checkpoint"] = args.trust_checkpoint or model_conf.get(
-            "trust_checkpoint", False
-        )
+        model_conf["trust_checkpoint"] = args.trust_checkpoint
 
         model_class = import_class("speechain.model." + model_cfg["model_type"])
         return model_class(

@@ -9,9 +9,8 @@ from speechain.tokenizer.speech_chain import SpeechChainTokenizer
 def tokenizer(tiny_lm):
     from transformers import AutoTokenizer
 
-    return SpeechChainTokenizer(
-        AutoTokenizer.from_pretrained(tiny_lm), text_vocab_size=320, unit_num=20
-    )
+    text_tokenizer = AutoTokenizer.from_pretrained(tiny_lm)  # nosec B615
+    return SpeechChainTokenizer(text_tokenizer, text_vocab_size=320, unit_num=20)
 
 
 class TestSpeechChainTokenizer:

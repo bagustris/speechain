@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 - Unified speech chain (`speechain/model/speech_chain_lm.py`, `recipes/unified_speechain/`): a single pretrained language model is trained for both ASR and TTS on discrete speech units, and each direction can rerank the candidates of the other one. See `docs/unified_speechain.md`
 - `speechain/inference.py` supports speech chain models, including speech-to-speech (`--task s2s`)
 - `--amp_dtype` (`fp16` or `bf16`) and `--trust_checkpoint` for `speechain/runner.py` and `recipes/run.sh`
+- The versions of the models on HuggingFace Hub used by the unified speech chain are fixed by `{name}@{commit hash}`
 - `cosine.CosineDecayLr`: linear warm-up followed by cosine decay
 - `speechain/pyscripts/error_rate_evaluator.py`: corpus-level WER and CER of transcripts or synthetic speech (by Whisper) with bootstrap confidence intervals
 - `unit_extractor.py` and `text_selector.py` in `speechain/datasets/pyscripts/`, and the `raw` text format that retains letter cases and punctuation marks

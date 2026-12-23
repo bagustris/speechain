@@ -18,7 +18,8 @@
 data_root: data/ljspeech/data/speech_chain
 
 # model-related
-backbone: Qwen/Qwen2.5-0.5B
+# the commit hash behind '@' fixes the version of the model on HuggingFace Hub
+backbone: Qwen/Qwen2.5-0.5B@060db6499f32faf8b98477b0a26969ef7d8b9987
 unit_num: 1000
 
 # batch-related, batch_len is roughly the number of the tokens for one direction (TTS or ASR) in a batch

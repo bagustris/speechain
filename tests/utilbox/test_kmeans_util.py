@@ -1,3 +1,4 @@
+import contextlib
 import os
 from types import SimpleNamespace
 
@@ -117,10 +118,8 @@ class TestLoadKMeansCentroids:
         array = np.array([Malicious(str(flag)), None], dtype=object)
         with open(path, "wb") as f:
             ForgedPickler(f).dump(array)
-        try:
+        with contextlib.suppress(Exception):
             load_kmeans_centroids(path)
-        except Exception:
-            pass
         assert not flag.exists()
 
     def test_not_a_matrix(self, tmp_path):

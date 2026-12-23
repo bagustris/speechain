@@ -4,6 +4,7 @@ import torch
 from transformers import AutoModelForCausalLM, PretrainedConfig
 
 from speechain.module.abs import Module
+from speechain.utilbox.hub_util import split_revision
 
 
 def pad_token_lists(
@@ -78,11 +79,14 @@ class CausalLMDecoder(Module):
 
         Args:
             pretrained_lm: str
-                The name or path of the pretrained language model in the HuggingFace format. If the current model has
+                The name or path of the pretrained language model in the HuggingFace format. The name may be
+                followed by '@' and a commit hash. If the current model has
                 fewer layers, only the bottom layers of the pretrained model will be loaded.
         """
+        source, revision = split_revision(pretrained_lm)
         lm = AutoModelForCausalLM.from_pretrained(
-            pretrained_lm,
+            source,
+            revision=revision,
             num_hidden_layers=self.lm.config.num_hidden_layers,
             dtype=torch.float32,
         )

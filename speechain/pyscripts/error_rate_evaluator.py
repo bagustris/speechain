@@ -23,6 +23,7 @@ from speechain.utilbox.data_loading_util import (
     parse_path_args,
     read_data_by_path,
 )
+from speechain.utilbox.hub_util import split_revision
 
 WHISPER_SAMPLE_RATE = 16000
 
@@ -61,8 +62,9 @@ def parse():
     parser.add_argument(
         "--whisper_model",
         type=str,
-        default="openai/whisper-large-v2",
-        help="The Whisper model on the HuggingFace Hub used for transcription. (default: openai/whisper-large-v2)",
+        default="openai/whisper-large-v2@ae4642769ce2ad8fc292556ccea8e901f1530655",
+        help="The Whisper model on the HuggingFace Hub used for transcription. Its name may be followed by '@' and a "
+        "commit hash. (default: openai/whisper-large-v2 whose version is fixed)",
     )
     parser.add_argument(
         "--language",
@@ -90,7 +92,10 @@ def transcribe(
     """Transcribe the waveforms by Whisper with greedy decoding."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
-    model = WhisperForConditionalGeneration.from_pretrained(whisper_model, dtype=dtype)
+    source, revision = split_revision(whisper_model)
+    model = WhisperForConditionalGeneration.from_pretrained(
+        source, revision=revision, dtype=dtype
+    )
     model.eval().to(device)
 
     indices, idx2hypo, resamplers = list(idx2wav.keys()), dict(), dict()
@@ -152,7 +157,8 @@ def main(
 
     # all the hypotheses must have their references while the references may be more
     refs, hypos = load_idx2data_file(parse_path_args(idx2ref)), dict()
-    processor = WhisperProcessor.from_pretrained(whisper_model)
+    source, revision = split_revision(whisper_model)
+    processor = WhisperProcessor.from_pretrained(source, revision=revision)
     if idx2hypo is not None:
         # the lines of the empty hypotheses only have the indices
         with open(hypo_path, encoding="utf-8") as f:

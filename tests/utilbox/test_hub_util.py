@@ -17,4 +17,16 @@ class TestResolveHubFile:
             hub_util, "hf_hub_download", lambda **kwargs: calls.append(kwargs) or "path"
         )
         assert hub_util.resolve_hub_file("some/repository", "model.pt") == "path"
-        assert calls == [dict(repo_id="some/repository", filename="model.pt")]
+        hub_util.resolve_hub_file("some/repository@abc", "model.pt")
+        call = dict(repo_id="some/repository", filename="model.pt")
+        assert calls == [dict(call, revision=None), dict(call, revision="abc")]
+
+
+def test_split_revision(tmp_path):
+    split = hub_util.split_revision
+    assert split("some/repository") == ("some/repository", None)
+    assert split("some/repository@abc") == ("some/repository", "abc")
+    # '@' is also available in local paths
+    path = tmp_path / "model@abc"
+    path.mkdir()
+    assert split(str(path)) == (str(path), None)

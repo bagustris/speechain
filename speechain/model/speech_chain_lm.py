@@ -20,7 +20,7 @@ from speechain.module.vocoder.unit_hifigan import UnitHiFiGAN
 from speechain.tokenizer.g2p import expand_numbers
 from speechain.tokenizer.speech_chain import SpeechChainTokenizer
 from speechain.utilbox.dump_util import en_text_process
-from speechain.utilbox.import_util import parse_path_args
+from speechain.utilbox.hub_util import split_revision
 
 
 class SpeechChainLM(Model):
@@ -54,7 +54,8 @@ class SpeechChainLM(Model):
 
         Args:
             backbone: str
-                The name of a causal language model on HuggingFace Hub or the path of a local one. It decides the network
+                The name of a causal language model on HuggingFace Hub or the path of a local one. The name may be
+                followed by '@' and a commit hash to fix the version of the model. It decides the network
                 structure and text tokenizer. The pretrained parameters are only loaded if you give
                 `pretrained_backbone` in `model_conf`.
             backbone_conf: Dict
@@ -109,14 +110,17 @@ class SpeechChainLM(Model):
         """
         backup_path = os.path.join(self.result_path, "backbone")
         if os.path.exists(os.path.join(backup_path, "config.json")):
-            config = AutoConfig.from_pretrained(backup_path)
+            # nothing is downloaded from HuggingFace Hub here, so no revision is needed
+            config = AutoConfig.from_pretrained(backup_path)  # nosec B615
             if getattr(config, "source_name", None) == backbone:
-                return config, AutoTokenizer.from_pretrained(backup_path)
+                text_tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
+                    backup_path
+                )
+                return config, text_tokenizer
 
-        local_path = parse_path_args(backbone)
-        source = local_path if os.path.exists(local_path) else backbone
-        config = AutoConfig.from_pretrained(source)
-        text_tokenizer = AutoTokenizer.from_pretrained(source)
+        source, revision = split_revision(backbone)
+        config = AutoConfig.from_pretrained(source, revision=revision)
+        text_tokenizer = AutoTokenizer.from_pretrained(source, revision=revision)
         if not self.distributed or torch.distributed.get_rank() == 0:
             config.source_name = backbone
             text_tokenizer.save_pretrained(backup_path)
@@ -133,10 +137,7 @@ class SpeechChainLM(Model):
         if pretrained_backbone is None:
             self.decoder.reset_parameters()
         else:
-            local_path = parse_path_args(pretrained_backbone)
-            self.decoder.load_pretrained(
-                local_path if os.path.exists(local_path) else pretrained_backbone
-            )
+            self.decoder.load_pretrained(pretrained_backbone)
             # The new tokens would have almost the same vectors if they were placed at the mean of the original ones, so
             # they are randomly distributed around the mean with the same scale as the original ones.
             first_token = self.tokenizer.eos_text
@@ -293,7 +294,8 @@ class SpeechChainLM(Model):
                 Speech2Unit(**conf)
                 if name == "unit_extractor"
                 else UnitHiFiGAN.from_pretrained(
-                    **{"trust_checkpoint": self.trust_checkpoint, **conf}
+                    # the unsafe mode can only be enabled by the user, not by the configuration of the model
+                    **{**conf, "trust_checkpoint": self.trust_checkpoint}
                 )
             )
         return self.speech_tools[name].to(device)

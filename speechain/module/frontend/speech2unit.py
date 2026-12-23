@@ -4,10 +4,11 @@ import torch
 from transformers import HubertModel
 
 from speechain.module.abs import Module
-from speechain.utilbox.hub_util import resolve_hub_file
+from speechain.utilbox.hub_util import resolve_hub_file, split_revision
 from speechain.utilbox.kmeans_util import load_kmeans_centroids
 
-DEFAULT_ENCODER = "voidful/mhubert-base"
+# the revision is fixed because the units must be the same as the ones used to train the models
+DEFAULT_ENCODER = "voidful/mhubert-base@5467c9bef3fd7af3416b7cebc999f4f7ca966169"
 DEFAULT_KMEANS = "mhubert_base_vp_en_es_fr_it3_L11_km1000.bin"
 
 
@@ -32,7 +33,7 @@ class Speech2Unit(Module):
         Args:
             encoder: str
                 The name of a repository on HuggingFace Hub or the path of a local folder where the pretrained HuBERT
-                model is placed.
+                model is placed. The former may be followed by '@' and a commit hash.
             kmeans: str
                 The name of the K-means model file in `encoder`. An absolute path is also acceptable if the K-means
                 model is placed somewhere else.
@@ -43,7 +44,8 @@ class Speech2Unit(Module):
             normalize: bool
                 Whether to normalize each waveform to zero mean and unit variance.
         """
-        self.encoder = HubertModel.from_pretrained(encoder)
+        source, revision = split_revision(encoder)
+        self.encoder = HubertModel.from_pretrained(source, revision=revision)
         self.encoder.encoder.layers = self.encoder.encoder.layers[:layer]
         # the encoders with pre-normalization normalize the outputs of their last layer, which is not the target layer
         if self.encoder.config.do_stable_layer_norm:

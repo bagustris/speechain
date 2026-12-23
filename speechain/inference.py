@@ -260,8 +260,8 @@ def build_model_from_exp(
     model_conf.pop("pretrained_model", None)
     model_conf.pop("pretrained_backbone", None)
     # the other models used in inference (e.g., the language model) are loaded in the same way as the checkpoint
-    if trust_checkpoint:
-        model_conf["trust_checkpoint"] = True
+    # the unsafe mode can only be enabled by the user, so the one in the configuration is not taken into account
+    model_conf["trust_checkpoint"] = trust_checkpoint
 
     model_class = import_class("speechain.model." + model_cfg["model_type"])
     model = model_class(
@@ -393,7 +393,12 @@ def resolve_infer_cfg(infer_cfg: str, exp_cfg: Dict, task: str = None) -> Dict:
         )
 
         suitable_args = [cfg for cfg in exclu_args if cfg.get("task", task) == task]
-        chosen_cfg = dict((suitable_args or exclu_args or [dict()])[0])
+        # merge all of them if there is no suitable one, e.g., speech-to-speech is made up of ASR and TTS
+        chosen_cfg = (
+            dict(suitable_args[0])
+            if len(suitable_args) > 0
+            else {key: value for cfg in exclu_args for key, value in cfg.items()}
+        )
         for cfg_key in chosen_cfg.keys():
             assert cfg_key not in shared_args.keys(), (
                 f"Find a duplicate argument {cfg_key} in both 'shared_args' and 'exclu_args' of your "
@@ -403,7 +408,7 @@ def resolve_infer_cfg(infer_cfg: str, exp_cfg: Dict, task: str = None) -> Dict:
         print(
             f"Note: the inference configuration given by 'shared_args/exclu_args' is used: {chosen_cfg}"
             + (
-                f" (the first suitable one of the {len(exclu_args)} exclusive configurations)"
+                f" (the first suitable one of the {len(exclu_args)} exclusive configurations, or all of them if there is none)"
                 if len(exclu_args) > 1
                 else ""
             )

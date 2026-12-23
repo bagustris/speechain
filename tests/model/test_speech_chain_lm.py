@@ -87,7 +87,8 @@ class TestEmbeddingInitialization:
             tiny_lm, tmp_path, tiny_unit_encoder, centroid_init=centroid_init
         )
         embedding = model.decoder.lm.get_input_embeddings().weight.detach()
-        origin = AutoModelForCausalLM.from_pretrained(tiny_lm).get_input_embeddings()
+        origin = AutoModelForCausalLM.from_pretrained(tiny_lm)  # nosec B615
+        origin = origin.get_input_embeddings()
         text_num = model.tokenizer.eos_text
         torch.testing.assert_close(embedding[:text_num], origin.weight[:text_num])
         scale = (embedding[:text_num] - embedding[:text_num].mean(dim=0)).norm(dim=-1)
