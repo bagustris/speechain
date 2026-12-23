@@ -700,6 +700,12 @@ class Runner(object):
         # the pretrained models used by the model are loaded in the same way as its checkpoints
         model_conf = dict(model_cfg.get("model_conf", None) or dict())
         model_conf["trust_checkpoint"] = args.trust_checkpoint
+        # the pretrained models used for initialization may have been removed after training, and they are unnecessary if
+        # all the parameters are going to be overwritten by the checkpoint of this experiment
+        ckpt_path = os.path.join(args.train_result_path, "checkpoint.pth")
+        if args.test or (args.resume and os.path.exists(ckpt_path)):
+            model_conf.pop("pretrained_model", None)
+            model_conf.pop("pretrained_backbone", None)
 
         model_class = import_class("speechain.model." + model_cfg["model_type"])
         return model_class(
